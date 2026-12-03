@@ -565,8 +565,19 @@ try {
         Write-ArcBoxJournal arc-features INFO 'Change Tracking on Win2K25: handler 2.42 requested. Installation and actual version were not yet verified.' -DetailedOnly -Durable
         az connectedmachine assess-patches --resource-group $resourceGroup --name $Win2k25vmName --no-wait
         $dependencyAgentSetting = '{\"enableAMA\":\"true\"}'
-        az connectedmachine extension create --name DependencyAgent --publisher Microsoft.Azure.Monitoring.DependencyAgent --type-handler-version 9.10 --type DependencyAgentWindows --machine-name $Win2k25vmName --settings $dependencyAgentSetting --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade --tags createdBy=copilot --no-wait
-        Write-ArcBoxJournal arc-features INFO 'Dependency Agent on Win2K25: handler 9.10 requested. Installation and actual version were not yet verified.' -DetailedOnly -Durable
+        $mapRequested = $false
+        try {
+            $null = az connectedmachine extension create --name DependencyAgent --publisher Microsoft.Azure.Monitoring.DependencyAgent --type-handler-version 9.10 --type DependencyAgentWindows --machine-name $Win2k25vmName --settings $dependencyAgentSetting --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade --tags createdBy=copilot --no-wait
+            if ($LASTEXITCODE -ne 0) { throw 'Dependency Agent extension request was not accepted.' }
+            $mapRequested = $true
+        } catch {
+            Write-ArcBoxJournal arc-features WARNING 'VM Insights Map: Dependency Agent request failed on Win2K25; other feature requests continue.' `
+                -Operation 'Request Dependency Agent' -Failure $_ -Detail @{target=$Win2k25vmName; map='request_failed'; nativeExit=$LASTEXITCODE} -DetailedOnly -Durable
+        }
+        if ($mapRequested) {
+            Write-ArcBoxJournal arc-features INFO 'VM Insights Map: handler 9.10 requested on Win2K25; fresh map data not verified.' `
+                -Operation 'Request Dependency Agent' -Detail @{target=$Win2k25vmName; map='requested'} -DetailedOnly -Durable
+        }
     }
     if ($linuxArcMachine) {
         az monitor data-collection rule association create --name "vmInsighitsLinux" --rule-id $vmInsightsDCR --resource $linuxArcMachine --only-show-errors

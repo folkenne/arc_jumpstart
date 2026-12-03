@@ -368,10 +368,7 @@ if ($serverManagerTask) {
 
 Write-Header "Installing Hyper-V"
 Write-ArcBoxHostEvent features start
-Invoke-ArcBoxOperation features 'Enable Windows optional feature' 'Containers' {
-    $result = Enable-WindowsOptionalFeature -Online -FeatureName Containers -All -NoRestart
-    Write-ArcBoxWindowsInventory Containers -RestartHint $result.RestartNeeded
-}
+Write-ArcBoxJournal features INFO 'Windows Containers: not applicable on the ITPro Windows Server 2025 Datacenter Azure Edition host.'
 Invoke-ArcBoxOperation features 'Enable Windows optional feature' 'VirtualMachinePlatform' {
     $result = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart
     Write-ArcBoxWindowsInventory VirtualMachinePlatform -RestartHint $result.RestartNeeded

@@ -44,6 +44,7 @@ $hostCounters = [ordered]@{
     hypervPct = @('Hyper-V Hypervisor Logical Processor','% Total Run Time','_Total')
     availableMiB = @('Memory','Available MBytes','')
     committedBytes = @('Memory','Committed Bytes','')
+    commitLimitBytes = @('Memory','Commit Limit','')
     pageReadsPerSec = @('Memory','Page Reads/sec','')
     pagesInPerSec = @('Memory','Pages Input/sec','')
     pageFilePct = @('Paging File','% Usage','_Total')
@@ -123,6 +124,13 @@ $netPrevious = $netAdapter = $null
 $networkRefreshAt = 0
 $netSeries = 0
 $networkNotice = $false
+$labNicName = 'vEthernet (InternalNATSwitch)'
+$labNicPrevious = $labNic = $null
+$labNicRefreshAt = 0
+$labNetSeries = 0
+$labNicNotice = $guestMemoryNotice = $false
+$guestNames = @('ArcBox-Win2K25','ArcBox-Win2K22','ArcBox-SQL','ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy')
+$guestSampleAt = 0
 $physicalRamBytes = $null
 try {
     $capacity = (Get-CimInstance Win32_ComputerSystem -Property TotalPhysicalMemory -ErrorAction Stop).TotalPhysicalMemory
@@ -141,10 +149,59 @@ try {
         $row.netRxBytesPerSec = $null
         $row.netTxBytesPerSec = $null
         $row.netSeries = $null
+        $row.labNatRxBytesPerSec = $null
+        $row.labNatTxBytesPerSec = $null
+        $row.labNatSeries = $null
+        if ($clock.Elapsed.TotalSeconds -ge $guestSampleAt) {
+            # Keep slower Hyper-V inventory out of most five-second counter ticks.
+            $guestSampleAt = $clock.Elapsed.TotalSeconds + 15
+            $row.guestMemoryAssignedBytes = $null
+            try {
+                if ((Get-Service -Name vmms -ErrorAction Stop).Status -eq 'Running') {
+                    $memory = [ordered]@{}
+                    foreach ($guest in (Get-VM -ErrorAction Stop | Where-Object Name -in $guestNames)) {
+                        if ($guest.State -eq 'Running' -and $guest.MemoryAssigned -gt 0) {
+                            $memory[$guest.Name] = [long]$guest.MemoryAssigned
+                        }
+                    }
+                    $row.guestMemoryAssignedBytes = $memory
+                }
+            } catch {
+                if (!$guestMemoryNotice) {
+                    Write-ArcBoxJournal performance WARNING 'Hyper-V guest memory inventory was unavailable; no assigned values were recorded.'
+                    $guestMemoryNotice = $true
+                }
+            }
+        }
         try {
             if ($clock.Elapsed.TotalSeconds -ge $networkRefreshAt) {
                 $networkRefreshAt = $clock.Elapsed.TotalSeconds + 30
                 $netAdapter = Find-ArcBoxDefaultRouteAdapter
+            }
+            try {
+                if ($clock.Elapsed.TotalSeconds -ge $labNicRefreshAt) {
+                    $labNicRefreshAt = $clock.Elapsed.TotalSeconds + 30
+                    $labNic = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+                        Where-Object Name -eq $labNicName | Select-Object -First 1
+                }
+                if ($labNic -and $labNic.OperationalStatus -eq 'Up') {
+                    $stats = $labNic.GetIPStatistics()
+                    $current = @{Adapter=$labNic.Id; Seconds=$clock.Elapsed.TotalSeconds
+                        Rx=$stats.BytesReceived; Tx=$stats.BytesSent}
+                    $rates = Get-ArcBoxNetworkRate $labNicPrevious $current
+                    if ($rates) {
+                        $row.labNatRxBytesPerSec = $rates.netRxBytesPerSec
+                        $row.labNatTxBytesPerSec = $rates.netTxBytesPerSec
+                        $row.labNatSeries = $labNetSeries
+                    } else { $labNetSeries++ }
+                    $labNicPrevious = $current
+                } else { $labNicPrevious = $null }
+            } catch {
+                $labNic = $labNicPrevious = $null
+                if (!$labNicNotice) {
+                    Write-ArcBoxJournal performance WARNING 'Lab NAT host-interface counters were unavailable; no network rate was recorded.'
+                    $labNicNotice = $true
+                }
             }
             if ($netAdapter -and $netAdapter.OperationalStatus -eq 'Up') {
                 $stats = $netAdapter.GetIPStatistics()
