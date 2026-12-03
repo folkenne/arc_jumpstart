@@ -408,7 +408,59 @@ Invoke-ArcBoxOperation tasks 'Register startup task' 'ArcBox-PostReboot' {
 }
 # Presentation only; this logon task cannot provision or determine readiness.
 $labUser = "$env:COMPUTERNAME\$adminUsername"
-$desktop = New-ScheduledTaskAction -Execute $pwsh -Argument '-NoProfile -NonInteractive -Command "Import-Module Azure.Arc.Jumpstart.Common -ErrorAction Stop; Set-JSDesktopBackground -ImagePath C:\ArcBox\wallpaper.bmp"'
+$desktopCommand = @'
+$ErrorActionPreference = 'Stop'
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace ArcBox {
+    public static class SessionLocale {
+        private const uint UserDefaultLocale = 0x0400;
+        public const uint LongTime = 0x1003;
+        public const uint ShortTime = 0x0079;
+        private const uint SettingChange = 0x001A;
+        private const uint AbortIfHung = 0x0002;
+        private static readonly IntPtr Broadcast = new IntPtr(0xFFFF);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern bool SetLocaleInfoW(uint locale, uint type, string value);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, UIntPtr wParam,
+            string area, uint flags, uint timeout, out UIntPtr result);
+
+        public static void SetFormat(uint type, string pattern) {
+            if (!SetLocaleInfoW(UserDefaultLocale, type, pattern)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+
+        public static bool Refresh() {
+            UIntPtr result;
+            return SendMessageTimeoutW(Broadcast, SettingChange, UIntPtr.Zero, "intl",
+                AbortIfHung, 250, out result) != IntPtr.Zero;
+        }
+    }
+}
+"@ -ErrorAction Stop
+    try {
+        [ArcBox.SessionLocale]::SetFormat([ArcBox.SessionLocale]::LongTime, 'HH:mm:ss')
+        [ArcBox.SessionLocale]::SetFormat([ArcBox.SessionLocale]::ShortTime, 'HH:mm')
+    } finally {
+        if (-not [ArcBox.SessionLocale]::Refresh()) {
+            Write-Warning 'Some applications might not refresh the clock until the next sign-in.'
+        }
+    }
+} finally {
+    Import-Module Azure.Arc.Jumpstart.Common -ErrorAction Stop
+    Set-JSDesktopBackground -ImagePath C:\ArcBox\wallpaper.bmp
+}
+'@
+$desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
+$desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload"
 Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' {
     Register-ScheduledTask -TaskName 'ArcBox-Presentation' -TaskPath '\' `
         -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive) `

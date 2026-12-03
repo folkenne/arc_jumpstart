@@ -170,9 +170,8 @@ $Ubuntu01vmName = "ArcBox-Ubuntu-01"
 $Ubuntu02vmName = "ArcBox-Ubuntu-02"
 $ProxyvmName = "ArcBox-Proxy"
 $linuxGuests = @($Ubuntu01vmName, $Ubuntu02vmName, $ProxyvmName)
-$linuxParents = Join-Path $Env:ArcBoxVMDir 'ArcBoxLinuxImages'
-$null = New-Item -Path $linuxParents -ItemType Directory
-Protect-ArcBoxDirectory $linuxParents
+$ubuntu01Disk = Join-Path $Env:ArcBoxVMDir 'VBD-ArcBox-Ubuntu-01.vhdx'
+$ubuntu02Disk = Join-Path $Env:ArcBoxVMDir 'VBD-ArcBox-Ubuntu-02.vhdx'
 
 # The script reads credentials later; do not broaden its artifact publication scope.
 $Env:AZCOPY_BUFFER_GB = 8
@@ -181,14 +180,24 @@ $images = [ordered]@{
     $SQLvmvhdPath = $vhdImageToDownload
     $win2k25vmvhdPath = 'VBD-ArcBox-Win2K25.vhdx'
     $Win2k22vmvhdPath = 'VBD-ArcBox-Win2K22.vhdx'
-    (Join-Path $linuxParents 'VBD-ArcBox-Ubuntu-01.vhdx') = 'VBD-ArcBox-Ubuntu-01.vhdx'
-    (Join-Path $linuxParents 'VBD-ArcBox-Ubuntu-02.vhdx') = 'VBD-ArcBox-Ubuntu-02.vhdx'
+    $ubuntu01Disk = 'VBD-ArcBox-Ubuntu-01.vhdx'
+    $ubuntu02Disk = 'VBD-ArcBox-Ubuntu-02.vhdx'
 }
 $linuxImageSha256 = @{
     'VBD-ArcBox-Ubuntu-01.vhdx' = 'aeab00bd3879a63e82229f7601a9edc2216b3a7cefee032d547106927fe1a2d1'
     'VBD-ArcBox-Ubuntu-02.vhdx' = '15ed06dc85e58068ea14a460652bf9bd88cfbead0fed9815d2c5217d02cf475f'
 }
-Receive-ArcBoxVhdBatch -Images $images -SourceFolder $vhdSourceFolder -AzCopy $azcopy -ImageHashes $linuxImageSha256
+$diskGroup = Start-ArcBoxOperation servers 'Prepare guest disk images' 'ArcBox-Client' -DetailedOnly
+try {
+    Receive-ArcBoxVhdBatch -Images $images -SourceFolder $vhdSourceFolder -AzCopy $azcopy -ImageHashes $linuxImageSha256
+    Invoke-ArcBoxOperation servers 'Copy the Proxy disk' $ProxyvmName -ParentOperationId $diskGroup.operationId -DetailedOnly -Command {
+        Copy-ArcBoxProxyDisk -Root $Env:ArcBoxVMDir
+    }
+} catch {
+    Complete-ArcBoxOperation servers $diskGroup -Failure $_ -DetailedOnly
+    throw
+}
+Complete-ArcBoxOperation servers $diskGroup -DetailedOnly
 Write-Header "Create Hyper-V VMs"
 $sshDir = Join-Path 'C:\ProgramData' ('ArcBoxLinux-' + (Split-Path -Leaf $PSScriptRoot))
 $null = New-Item -Path $sshDir -ItemType Directory
@@ -199,20 +208,6 @@ $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the protected Linux worker key.' }
 [IO.File]::WriteAllText((Join-Path $sshDir 'empty-ssh-config'), '', [Text.Encoding]::ASCII)
 $artifactBase = [Environment]::GetEnvironmentVariable('templateBaseUrl','Machine')
-foreach ($asset in 'ArcBox.Linux.ps1','ArcBox.LinuxSeed.sh') {
-    Receive-ArcBoxPinnedScript $artifactBase $asset (Join-Path $PSScriptRoot $asset)
-}
-$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-Invoke-ArcBoxOperation servers 'Prepare offline Linux disks' 'Ubuntu and Proxy' -DetailedOnly -Command {
-    $PSNativeCommandUseErrorActionPreference = $false
-    & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'ArcBox.Linux.ps1') `
-        -VMRoot $Env:ArcBoxVMDir -SshDir $sshDir
-    if ($LASTEXITCODE -ne 0) {
-        $failure = [InvalidOperationException]::new('Offline Linux disk preparation failed.')
-        $failure.Data['ArcBoxNativeExit'] = [int]$LASTEXITCODE
-        throw $failure
-    }
-}
 Initialize-ArcBoxGuests -Root $Env:ArcBoxVMDir
 foreach ($name in $linuxGuests) {
     Add-VMNetworkAdapterAcl -VMName $name -RemoteIPAddress '169.254.169.254/32' -Direction Outbound -Action Deny
@@ -269,6 +264,7 @@ foreach ($name in $Win2k25vmName, $Win2k22vmName, $SQLvmName) {
 
 # Resolve usable addresses on the exact switch and never provision two guests through the same address.
 Write-ArcBoxHostEvent guest-access start
+$accessGroup = Start-ArcBoxOperation guest-access 'Prepare Linux guest access' 'ArcBox-Client' -DetailedOnly
 try {
     $Ubuntu01VmIp = Get-ArcBoxLinuxAddress -Name $Ubuntu01vmName
     $Ubuntu02VmIp = Get-ArcBoxLinuxAddress -Name $Ubuntu02vmName
@@ -276,19 +272,41 @@ try {
     if (@(@($Ubuntu01VmIp, $Ubuntu02VmIp, $ProxyVmIp) | Sort-Object -Unique).Count -ne 3) {
         throw 'Ubuntu and Proxy addresses are not distinct.'
     }
-    $ubuntu01Ssh = New-ArcBoxLinuxSshOptions -Name $Ubuntu01vmName -Address $Ubuntu01VmIp -PrivateKey $privateKey
-    $ubuntu02Ssh = New-ArcBoxLinuxSshOptions -Name $Ubuntu02vmName -Address $Ubuntu02VmIp -PrivateKey $privateKey
-    $proxySsh = New-ArcBoxLinuxSshOptions -Name $ProxyvmName -Address $ProxyVmIp -PrivateKey $privateKey
-    Write-ArcBoxHostEvent guest-access ok
+    foreach ($name in $linuxGuests) {
+        Invoke-ArcBoxOperation guest-access 'Copy Linux worker public key' $name -ParentOperationId $accessGroup.operationId -DetailedOnly -Command {
+            Copy-VMFile -VMName $name -SourcePath "$privateKey.pub" `
+                -DestinationPath "/home/$nestedLinuxUsername/.ssh/authorized_keys" -FileSource Host -CreateFullPath -Force -ErrorAction Stop
+        }
+    }
+    $sshOptions = @{}
+    $addresses = [ordered]@{}
+    $addresses[$Ubuntu01vmName] = $Ubuntu01VmIp
+    $addresses[$Ubuntu02vmName] = $Ubuntu02VmIp
+    $addresses[$ProxyvmName] = $ProxyVmIp
+    foreach ($name in $addresses.Keys) {
+        $sshOptions[$name] = Invoke-ArcBoxOperation guest-access 'Verify guest SSH access' $name -ParentOperationId $accessGroup.operationId -DetailedOnly -Command {
+            New-ArcBoxLinuxSshOptions -Name $name -Address $addresses[$name] -PrivateKey $privateKey
+        }
+    }
+    $ubuntu01Ssh = $sshOptions[$Ubuntu01vmName]
+    $ubuntu02Ssh = $sshOptions[$Ubuntu02vmName]
+    $proxySsh = $sshOptions[$ProxyvmName]
+    Invoke-ArcBoxOperation guest-access 'Reserve the proxy DHCP lease' $ProxyvmName -ParentOperationId $accessGroup.operationId -DetailedOnly -Command {
+        $lease = @(Get-DhcpServerv4Lease -IPAddress $ProxyVmIp -ErrorAction Stop)
+        if ($lease.Count -ne 1 -or !$lease[0].ClientId) { throw 'Proxy DHCP lease could not be identified.' }
+        $lease[0] | Add-DhcpServerv4Reservation -ErrorAction Stop
+        $reservation = @(Get-DhcpServerv4Reservation -IPAddress $ProxyVmIp -ErrorAction Stop)
+        if ($reservation.Count -ne 1 -or $reservation[0].ClientId -ne $lease[0].ClientId) {
+            throw 'Proxy DHCP reservation did not match the client.'
+        }
+    }
 } catch {
+    Complete-ArcBoxOperation guest-access $accessGroup -Failure $_ -DetailedOnly
     Write-ArcBoxHostEvent guest-access failed guest-access
     throw
 }
-
-#Reserve IP address for proxy so it does not change
-Invoke-ArcBoxOperation guest-access 'Reserve the proxy DHCP lease' $ProxyvmName -DetailedOnly -Command {
-    Get-DhcpServerv4Lease -IPAddress $ProxyVmIp | Add-DhcpServerv4Reservation
-}
+Complete-ArcBoxOperation guest-access $accessGroup -DetailedOnly
+Write-ArcBoxHostEvent guest-access ok
 
 # Copy installation script to nested Windows VMs
 Write-Output "Transferring installation script to nested Windows VMs..."
@@ -347,11 +365,13 @@ function Write-ArcBoxGuestPackageInventory {
 #Installing Squid proxy on the Proxy VM
 Write-Output "Installing Squid proxy on the Proxy VM"
 
-$ProxySessions = New-PSSession -HostName $ProxyVmIp -KeyFilePath $privateKey -UserName $nestedLinuxUsername -Options $proxySsh
 # Load the baseline allowlist; the student still adds the Gateway URL and restarts Squid.
 Write-ArcBoxHostEvent proxy start
+$proxyGroup = Start-ArcBoxOperation proxy 'Prepare the lab proxy' $ProxyvmName -DetailedOnly
 try {
-    Invoke-Command -Session $ProxySessions -ErrorAction Stop -ScriptBlock {
+    $ProxySessions = New-PSSession -HostName $ProxyVmIp -KeyFilePath $privateKey -UserName $nestedLinuxUsername -Options $proxySsh -ErrorAction Stop
+    Invoke-ArcBoxOperation proxy 'Install Squid package' $ProxyvmName -ParentOperationId $proxyGroup.operationId -DetailedOnly -Command {
+      Invoke-Command -Session $ProxySessions -ErrorAction Stop -ScriptBlock {
         $PSNativeCommandUseErrorActionPreference = $false
         $null = sudo -n hostnamectl set-hostname proxy 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Could not set the proxy hostname (exit $LASTEXITCODE)." }
@@ -359,14 +379,23 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Proxy apt-get update failed (exit $LASTEXITCODE)." }
         $null = sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --yes squid 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Squid package installation failed (exit $LASTEXITCODE)." }
+      }
     }
     Write-ArcBoxGuestPackageInventory $ProxySessions Proxy squid
-    Send-ArcBoxLinuxFile -Session $ProxySessions -Path "$Env:ArcBoxDir\whitelist.txt" -Destination '/etc/squid/whitelist.txt' -Mode '0644'
-    Send-ArcBoxLinuxFile -Session $ProxySessions -Path "$Env:ArcBoxDir\squid.conf" -Destination '/var/lib/arcbox-provisioning/squid.conf' -Mode '0600'
-    Invoke-Command -Session $ProxySessions -ErrorAction Stop -ScriptBlock {
+    Invoke-ArcBoxOperation proxy 'Stage Squid configuration' $ProxyvmName -ParentOperationId $proxyGroup.operationId -DetailedOnly -Command {
+        Send-ArcBoxLinuxFile -Session $ProxySessions -Path "$Env:ArcBoxDir\whitelist.txt" -Destination '/etc/squid/whitelist.txt' -Mode '0644'
+        Send-ArcBoxLinuxFile -Session $ProxySessions -Path "$Env:ArcBoxDir\squid.conf" -Destination '/var/lib/arcbox-provisioning/squid.conf' -Mode '0600'
+    }
+    Invoke-ArcBoxOperation proxy 'Validate Squid configuration' $ProxyvmName -ParentOperationId $proxyGroup.operationId -DetailedOnly -Command {
+      Invoke-Command -Session $ProxySessions -ErrorAction Stop -ScriptBlock {
         $PSNativeCommandUseErrorActionPreference = $false
         $null = sudo -n squid -f '/var/lib/arcbox-provisioning/squid.conf' -k parse 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Squid rejected the staged baseline configuration (exit $LASTEXITCODE)." }
+      }
+    }
+    Invoke-ArcBoxOperation proxy 'Activate Squid configuration' $ProxyvmName -ParentOperationId $proxyGroup.operationId -DetailedOnly -Command {
+      Invoke-Command -Session $ProxySessions -ErrorAction Stop -ScriptBlock {
+        $PSNativeCommandUseErrorActionPreference = $false
         if (!(Test-Path -LiteralPath /etc/squid/squid.conf.default)) {
             sudo -n cp -- /etc/squid/squid.conf /etc/squid/squid.conf.default
             if ($LASTEXITCODE -ne 0) { throw "Squid could not preserve the default configuration (exit $LASTEXITCODE)." }
@@ -377,13 +406,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Squid could not reload the baseline configuration.' }
         sudo -n systemctl is-active --quiet squid
         if ($LASTEXITCODE -ne 0) { throw 'Squid is not active.' }
+      }
     }
-    Write-ArcBoxHostEvent proxy ok
-    Write-ArcBoxJournal proxy INFO 'Proxy: Squid accepted the lab baseline configuration and is active. The lab allowlist changes are a separate student step.' -Milestone -Durable
 } catch {
+    Complete-ArcBoxOperation proxy $proxyGroup -Failure $_ -DetailedOnly
     Write-ArcBoxHostEvent proxy failed proxy-config
     throw
 }
+Complete-ArcBoxOperation proxy $proxyGroup -DetailedOnly
+Write-ArcBoxHostEvent proxy ok
+Write-ArcBoxJournal proxy INFO 'Proxy: Squid accepted the lab baseline configuration and is active. The lab allowlist changes are a separate student step.' -Milestone -Durable
 #Remove-PSSession -Session $ProxySessions
 
 #Install net-tools for ifconfig usage and python 3.10 for hybrid worker on Ubuntu-01 and Ubuntu-02

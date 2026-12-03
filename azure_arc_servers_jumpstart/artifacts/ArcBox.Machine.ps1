@@ -255,20 +255,18 @@ function Install-ArcBoxDesktopTool {
     }
 }
 
-function Install-ArcBoxMachinePackages {
-    param($Packages, [string]$Work)
-    Assert-ArcBoxMachinePackages $Packages
-    foreach ($id in $script:ArcBoxPackageSpecs.Keys) {
+function Install-ArcBoxMachinePackage {
+    param([string]$Id, $Pin, [string]$Work)
+    Invoke-ArcBoxOperation packages 'Prepare machine software' $Id -DetailedOnly -Command {
         $packageClock = [Diagnostics.Stopwatch]::StartNew()
         $kind, $relative = $script:ArcBoxPackageSpecs[$id]
         $base, $leaf = $relative -split '\\', 2
         $expected = Join-Path ([Environment]::GetEnvironmentVariable($base)) $leaf
-        $pin = $Packages.PSObject.Properties[$id].Value
         $installed = Get-ArcBoxMatchedTool $expected $pin.installedSha256
         $desktopTool = $id -cin 'PuTTY.PuTTY','Microsoft.WindowsTerminal'
         if ($installed -and -not $desktopTool) {
             Write-ArcBoxMachinePackageEvent $id skipped-existing $installed
-            continue
+            return
         }
         $asset = Join-Path $Work "$id.$kind"
         try {
@@ -281,7 +279,7 @@ function Install-ArcBoxMachinePackages {
         if ($desktopTool) {
             Install-ArcBoxDesktopTool $id $asset $expected $pin.installedSha256 $Work
             Remove-Item -LiteralPath $asset -Force
-            continue
+            return
         }
         if ($kind -eq 'zip') {
             $expanded = Join-Path $Work "$id-expanded"
@@ -323,6 +321,14 @@ function Install-ArcBoxMachinePackages {
         }
         Write-ArcBoxMachinePackageEvent $id destination-verified $installed $packageClock.ElapsedMilliseconds
         Remove-Item -LiteralPath $asset -Force
+    }
+}
+
+function Install-ArcBoxMachinePackages {
+    param($Packages, [string]$Work)
+    Assert-ArcBoxMachinePackages $Packages
+    foreach ($id in $script:ArcBoxPackageSpecs.Keys) {
+        Install-ArcBoxMachinePackage -Id $id -Pin $Packages.PSObject.Properties[$id].Value -Work $Work
     }
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ";$env:ProgramFiles\ArcBoxTools"
 }

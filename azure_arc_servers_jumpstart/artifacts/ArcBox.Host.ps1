@@ -48,6 +48,7 @@ $script:ArcBoxStepCatalog = @'
     "Download installer": "Download installer",
     "Verify installer publisher": "Verify installer publisher",
     "Install MSI": "Install MSI",
+    "Prepare machine software": "Prepare machine software",
     "Verify installed engine": "Verify PowerShell version",
     "Download pinned module": "Download pinned module",
     "Verify and stage module": "Stage verified module",
@@ -62,7 +63,16 @@ $script:ArcBoxStepCatalog = @'
     "Create the DHCP scope": "Create DHCP scope",
     "Create the lab NAT": "Create lab NAT",
     "Sign in with managed identity": "Use managed identity",
-    "Prepare offline Linux disks": "Prepare Linux disks",
+    "Copy the Proxy disk": "Copy Ubuntu-02 disk for Proxy",
+    "Prepare guest disk images": "Prepare guest disk images",
+    "Prepare Linux guest access": "Prepare Linux guest access",
+    "Verify guest SSH access": "Verify guest SSH access",
+    "Prepare the lab proxy": "Prepare lab proxy",
+    "Install Squid package": "Install Squid",
+    "Stage Squid configuration": "Stage Squid configuration",
+    "Validate Squid configuration": "Validate Squid configuration",
+    "Activate Squid configuration": "Activate Squid configuration",
+    "Copy Linux worker public key": "Set up guest SSH access",
     "Create guest VM": "Create guest VM",
     "Request VM startup": "Start guest VM",
     "Verify VM running": "Verify guest VM running",
@@ -480,7 +490,8 @@ function Set-ArcBoxProvisioningModulePath {
 }
 
 function Start-ArcBoxOperation {
-    param([string]$Stage,[string]$Action,[string]$Target,[string]$Version,[string]$Repository,[switch]$DetailedOnly)
+    param([string]$Stage,[string]$Action,[string]$Target,[string]$Version,[string]$Repository,[switch]$DetailedOnly,
+        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId)
     if (-not $script:ArcBoxJournal -or $Action -cnotmatch '\A[A-Za-z][A-Za-z0-9 .:-]{1,75}\z' -or
         $Target -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,115}\z' -or $Target -match '://' -or
         $Version -cnotmatch '\A[0-9., \[\]()]{0,40}\z' -or
@@ -491,6 +502,7 @@ function Start-ArcBoxOperation {
         version=$(if ($Version) { $Version }); repository=$(if ($Repository) { $Repository })
         engine=[string]$PSVersionTable.PSEdition; engineVersion=$PSVersionTable.PSVersion.ToString()
         startedAt=[datetime]::UtcNow.ToString('o')}
+    if ($ParentOperationId) { $op.parentOperationId = $ParentOperationId }
     $routine = $Action -cin 'Download pinned module','Verify and stage module','Install verified module files','Download artifact',
         'Read locked module manifest','Import locked module','Verify command provider','Record loaded module provenance'
     Write-ArcBoxJournal $Stage INFO "$Action - $Target (started)." -Detail $op -Operation $Action -DetailedOnly:($routine -or $DetailedOnly) -Durable
@@ -562,8 +574,10 @@ function Complete-ArcBoxOperation {
 }
 
 function Invoke-ArcBoxOperation {
-    param([string]$Stage,[string]$Action,[string]$Target,[scriptblock]$Command,[string]$Version,[string]$Repository,[switch]$DetailedOnly)
-    $op = Start-ArcBoxOperation $Stage $Action $Target $Version $Repository -DetailedOnly:$DetailedOnly
+    param([string]$Stage,[string]$Action,[string]$Target,[scriptblock]$Command,[string]$Version,[string]$Repository,[switch]$DetailedOnly,
+        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId)
+    $parent = if ($ParentOperationId) { @{ParentOperationId=$ParentOperationId} } else { @{} }
+    $op = Start-ArcBoxOperation $Stage $Action $Target $Version $Repository -DetailedOnly:$DetailedOnly @parent
     try { & $Command }
     catch {
         $failure = $_
@@ -1199,7 +1213,7 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'ee5a486e210d111fae59f96a9e426128f9e37d7fcd1bca63e2e9d56ccb2937bc'
+            Sha256 = 'aa2694bbfe7baf3e812eea720ab1aba3db3c15ee8aadb9b506cc479be899fd9d'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
@@ -1212,14 +1226,6 @@ function Get-ArcBoxScriptPins {
         'ArcBox.LinuxShell.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LinuxShell.sh"
             Sha256 = '95f97685dcf3993f3847357b7e449218090b5baf78a4802c379a6122ca268036'
-        }
-        'ArcBox.Linux.ps1' = @{
-            Uri = "${TemplateBaseUrl}artifacts/ArcBox.Linux.ps1"
-            Sha256 = '88148f8bc9f520fe89b96df8f11492fbdaf8ad48ea64e9640ad3c526dcc726e0'
-        }
-        'ArcBox.LinuxSeed.sh' = @{
-            Uri = "${TemplateBaseUrl}artifacts/ArcBox.LinuxSeed.sh"
-            Sha256 = 'cddfc5e8ef619910179fe14b3ef5b4e91af2b7aff4f3f5c58fd2967904617ee2'
         }
         'testDefenderForSQL.ps1' = @{
             Uri = "${upstream}testDefenderForSQL.ps1"
@@ -1822,33 +1828,51 @@ function Get-ArcBoxLinuxAddress {
 function New-ArcBoxLinuxSshOptions {
     param([string]$Name, [string]$Address, [string]$PrivateKey)
     $dir = Split-Path -Parent $PrivateKey
-    $proof = Get-Content -LiteralPath (Join-Path $dir "$Name.offline.json") -Raw | ConvertFrom-Json
-    $disk = @(Get-VMHardDiskDrive -VMName $Name)
-    if ($disk.Count -ne 1 -or $disk[0].Path -ine $proof.Disk -or (Get-VHD -Path $disk[0].Path).ParentPath -ine $proof.Parent -or
-        $proof.Instance -cnotmatch '\Aarcbox-[a-f0-9]{32}\z' -or $proof.HostKey -cnotmatch '\Assh-ed25519 [A-Za-z0-9+/]{60,100}={0,2}\z') {
-        Stop-ArcBoxHostStep guest-access "No exact offline disk and SSH key binding for $Name."
-    }
     $pin = Join-Path $dir "$Name-known_hosts"
     $empty = Join-Path $dir 'empty-ssh-config'
-    [IO.File]::WriteAllText($pin, "$Address $($proof.HostKey)`n", [Text.Encoding]::ASCII)
     $options = @{
-        StrictHostKeyChecking = 'yes'; UserKnownHostsFile = $pin; GlobalKnownHostsFile = $empty
+        StrictHostKeyChecking = $(if (Test-Path -LiteralPath $pin) { 'yes' } else { 'accept-new' })
+        UserKnownHostsFile = $pin; GlobalKnownHostsFile = $empty; HashKnownHosts = 'no'
         HostKeyAlgorithms = 'ssh-ed25519'; IdentitiesOnly = 'yes'; BatchMode = 'yes'
-        UpdateHostKeys = 'no'; ConnectTimeout = '10'; PasswordAuthentication = 'no'
+        UpdateHostKeys = 'no'; ConnectTimeout = '10'; PasswordAuthentication = 'no'; KbdInteractiveAuthentication = 'no'
     }
     $argsList = @('-F', $empty, '-i', $PrivateKey) + @(foreach ($option in $options.GetEnumerator()) {
         '-o'; "$($option.Key)=$($option.Value)"
     })
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    $verify = 'set -e; d=/var/lib/arcbox-provisioning; n=$(sudo -n stat -c %s $d/authorized_keys.before); if test $n -gt 0; then sudo -n cmp -n "$n" ~/.ssh/authorized_keys $d/authorized_keys.before; fi; sudo -n cat $d/instance-id'
-    $observed = & $ssh @argsList "jumpstart@$Address" $verify
-    if ($LASTEXITCODE -ne 0 -or $observed -cne $proof.Instance) {
-        Stop-ArcBoxHostStep guest-access "First strict SSH did not confirm the installed key and host identity for $Name."
+    # The caller binds the first connection to the guest's unique DHCP address and Hyper-V NIC.
+    $observed = @(& $ssh @argsList "jumpstart@$Address" 'printf ARCBOX_SSH_READY')
+    if ($LASTEXITCODE -ne 0 -or $observed.Count -ne 1 -or $observed[0] -cne 'ARCBOX_SSH_READY' -or
+        !(Test-Path -LiteralPath $pin -PathType Leaf)) {
+        Stop-ArcBoxHostStep guest-access "SSH key authentication did not succeed for $Name."
     }
+    $expectedPin = '\A' + [regex]::Escape($Address) + ' ssh-ed25519 [A-Za-z0-9+/]{60,100}={0,2}\z'
+    if ([IO.File]::ReadAllText($pin).Trim() -cnotmatch $expectedPin) {
+        Stop-ArcBoxHostStep guest-access "SSH host key evidence does not match the verified address for $Name."
+    }
+    $options.StrictHostKeyChecking = 'yes'
+    $argsList = @('-F', $empty, '-i', $PrivateKey) + @(foreach ($option in $options.GetEnumerator()) {
+        '-o'; "$($option.Key)=$($option.Value)"
+    })
     $imds = 'curl --noproxy ''*'' -sS --connect-timeout 3 --max-time 5 -H Metadata:true http://169.254.169.254/metadata/instance?api-version=2021-02-01 -o /dev/null 2>/dev/null; code=$?; test $code -eq 7 || test $code -eq 28'
     & $ssh @argsList "jumpstart@$Address" $imds
     if ($LASTEXITCODE -ne 0) { Stop-ArcBoxHostStep guest-access "IMDS isolation was not proved for $Name." }
     $options
+}
+
+function Copy-ArcBoxProxyDisk {
+    param([string]$Root)
+    $source = Join-Path $Root 'VBD-ArcBox-Ubuntu-02.vhdx'
+    $destination = Join-Path $Root 'VBD-ArcBox-Proxy.vhdx'
+    if (Test-Path -LiteralPath $destination) { throw 'Proxy disk already exists; preserve it for review.' }
+    $image = Get-VHD -Path $source -ErrorAction Stop
+    if ($image.Attached -or $image.ParentPath) { throw 'The Ubuntu-02 source must be a detached, standalone disk.' }
+    $pending = "$destination.$([guid]::NewGuid().ToString('N')).pending.vhdx"
+    [IO.File]::Copy($source, $pending, $false)
+    if ((Get-FileHash -LiteralPath $source).Hash -cne (Get-FileHash -LiteralPath $pending).Hash) {
+        throw 'Proxy disk copy verification failed; preserve the staged file for review.'
+    }
+    [IO.File]::Move($pending, $destination)
 }
 
 function Get-ArcBoxGuestArcResource {
