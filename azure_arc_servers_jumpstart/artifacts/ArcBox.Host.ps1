@@ -1213,7 +1213,7 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'aa2694bbfe7baf3e812eea720ab1aba3db3c15ee8aadb9b506cc479be899fd9d'
+            Sha256 = '89bbdd1721decb131318a4c499bfdef6c8f064b1429618f7856d81e3fa79b8ae'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
