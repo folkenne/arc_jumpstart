@@ -1,0 +1,22 @@
+{
+  "run": "0013",
+  "scope": "offline correction, not a successor",
+  "publicationManifest": "d26bb1e99bd66b69d8819729359116303221a0e3ca29cbf753336af4c74726c0",
+  "originalTerminalEvidence": "9f4139f8fd4a4669be30f4dedc8027d8dd4ebd059185dfe3e5f41d4bd4241bb4",
+  "results": {
+    "frozen0013": {
+      "exitCode": 2,
+      "output": "Preflight refused: ArcServersLogonScript.ps1: Bootstrap expects aa2694bbfe7baf3e812eea720ab1aba3db3c15ee8aadb9b506cc479be899fd9d; publication has 89bbdd1721decb131318a4c499bfdef6c8f064b1429618f7856d81e3fa79b8ae"
+    },
+    "correctedOffline": {
+      "exitCode": 0,
+      "output": "PASS: 4 fork Bootstrap pins: ArcServersLogonScript.ps1, installArcAgentUbuntu.sh, arcbox_apt.py, ArcBox.LinuxShell.sh\nOutside this offline check (upstream pins): testDefenderForSQL.ps1, SqlAdvancedThreatProtectionShell.psm1"
+    }
+  },
+  "sha256": {
+    "bootstrap_preflight.py": "125ea14cea6d133e2c22b7423462041ec28c9c4dd1cda3e5830e068660d01109",
+    "operator_review.py": "03c2a31af923314056b53c8b3655f2468a38963ddef558c0ef6d5dfa68028311",
+    "test_bootstrap_preflight.py": "3272f41e6a91fa3dc13fc9342309e4a8efc2840d72809a2dd5afc588530443bc",
+    "candidate/azure_arc_servers_jumpstart/artifacts/ArcBox.Host.ps1": "4782916c78c297ba532043717010281aade0565a1d09fb8532b50dc019cd9c08"
+  }
+}

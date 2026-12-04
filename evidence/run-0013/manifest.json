@@ -1,0 +1,28 @@
+{
+  "run": "0013",
+  "release": "d917d528f9bb842461e706ebcc0c636cc18c01ff",
+  "state": "Failed",
+  "sourceLocalSha256": {
+    "provider-validation.json": "9309e9c6193e1c0febf089d4370ff9d34668344464cb89e74a3b8f4413df6f6e",
+    "terminal-evidence.json": "9f4139f8fd4a4669be30f4dedc8027d8dd4ebd059185dfe3e5f41d4bd4241bb4",
+    "arm-root-operations.json": "f6409e6b5432725431e1c73b5a0fc5bcb47dc794be4415b4d81a109260d52b1b",
+    "bootstrap-cse.json": "47dcfed8c4c97f305402112ecd2894931cb3fcf10df7edcca5c67824761ccf27",
+    "dashboard.json": "c3c6af04af54d8832b3b573832ef58d3655dd30ba795e0bb4b8cdb7478e97172",
+    "pin-preflight-tests.json": "1d9a2f2314d7c7fd23962d8eb0d55cd46999438f779f622b76a16114cc009f57",
+    "publication-receipt.json": "3cb3877890c57c0cd90797a3249daa1f94a9b87a3a5a7bc9597022ed39a8fb94",
+    "operator-manifest.json": "d26bb1e99bd66b69d8819729359116303221a0e3ca29cbf753336af4c74726c0",
+    "access-closeout.json": "3f85c0f25261751ad31e1fb887021a8d24e42601d391a22e49fe879e5754309a"
+  },
+  "files": {
+    "access-closeout.json": "fc713f980371fe98c5120955fe4f722520c85da78b3fb6b32a63139f6b934560",
+    "arm-root-operations.json": "497d3b88df513a3c07bce34432f21c17e67d1aaeab62b6cf91a78c8a8512652d",
+    "bootstrap-cse.json": "1d30b1798c7f039c5cb9604e6b845dce46becbbcab33f00ad4fc434d379469a7",
+    "dashboard.json": "c3c6af04af54d8832b3b573832ef58d3655dd30ba795e0bb4b8cdb7478e97172",
+    "operator-manifest.json": "4897cbd9bfdfa050f8fce1635b243faaa51d59dbab02b54af54aae90b4b9480a",
+    "pin-preflight-tests.json": "1d9a2f2314d7c7fd23962d8eb0d55cd46999438f779f622b76a16114cc009f57",
+    "provider-validation.json": "bd616fb78fd763475cb098b98ebe7cfdc938c237cbdd1d80a2a44c88b10a8f7b",
+    "publication-receipt.json": "3cb3877890c57c0cd90797a3249daa1f94a9b87a3a5a7bc9597022ed39a8fb94",
+    "README.md": "40647ca053799cdcfa9253a01a5075a5c293424574c07316fb5c1d5feed3ad7d",
+    "terminal-evidence.json": "b38c00446a917cf41eb6db3eaa391c90e8b3745e2844cadb1c27470548badf42"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "handler": "1.10",
+  "instance": [
+    {
+      "code": "ProvisioningState/failed/1",
+      "message": "Command execution finished, but failed because it returned a non-zero exit code of: '1'",
+      "text": "Provisioning failed"
+    }
+  ],
+  "state": "Failed"
+}

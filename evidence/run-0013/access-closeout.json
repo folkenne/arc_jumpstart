@@ -1,0 +1,14 @@
+{
+  "observedUtc": "2026-12-04T10:20:33.9446226Z",
+  "group": "rg-arcbox-itpro-r0013",
+  "region": "swedencentral",
+  "terminal": "Failed",
+  "deploymentShaMatches": true,
+  "nsgCount": 1,
+  "customInboundAllow": 0,
+  "nicOutsideGroup": 0,
+  "peerings": 0,
+  "locks": 0,
+  "arcMachines": 0,
+  "resources": 42
+}

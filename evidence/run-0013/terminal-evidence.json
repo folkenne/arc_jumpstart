@@ -1,0 +1,569 @@
+{
+  "scope": "Run 0013 expurgated execution evidence",
+  "admission": {
+    "state": "bound",
+    "requestId": "c328a163-2181-4f68-8bde-f947f1affd11",
+    "correlationId": "2e8bfd87-0b01-4790-9c77-b9186fcb081b",
+    "armTimestampUtc": "2026-12-04T09:44:52.566723Z",
+    "release": "d917d528f9bb842461e706ebcc0c636cc18c01ff"
+  },
+  "terminal": {
+    "observedUtc": "2026-12-04T09:45:19.3204783+00:00",
+    "requestId": "c328a163-2181-4f68-8bde-f947f1affd11",
+    "release": "d917d528f9bb842461e706ebcc0c636cc18c01ff",
+    "root": {
+      "correlation": "2e8bfd87-0b01-4790-9c77-b9186fcb081b",
+      "errorCode": "DeploymentFailed",
+      "name": "arcbox-itpro-r0013",
+      "state": "Failed",
+      "utc": "2026-12-04T10:44:52.566723+01:00"
+    },
+    "branches": [
+      {
+        "correlation": "2e8bfd87-0b01-4790-9c77-b9186fcb081b",
+        "errorCode": "DeploymentFailed",
+        "name": "clientVmDeployment",
+        "state": "Failed",
+        "utc": "2026-12-04T10:44:50.099346+01:00"
+      },
+      {
+        "correlation": "2e8bfd87-0b01-4790-9c77-b9186fcb081b",
+        "errorCode": null,
+        "name": "monitoringResources",
+        "state": "Succeeded",
+        "utc": "2026-12-04T10:41:28.844644+01:00"
+      },
+      {
+        "correlation": "2e8bfd87-0b01-4790-9c77-b9186fcb081b",
+        "errorCode": null,
+        "name": "dataCollectionRules",
+        "state": "Succeeded",
+        "utc": "2026-12-04T10:41:25.181959+01:00"
+      }
+    ]
+  },
+  "host": {
+    "observedUtc": "2026-12-04T09:55:31.1799310Z",
+    "guestServices": "not_verified",
+    "vm": {
+      "sku": "Standard_E8s_v5",
+      "securityType": "Standard",
+      "secureBoot": null,
+      "vtpm": null,
+      "identityType": "SystemAssigned",
+      "image": {
+        "exactVersion": "26100.33812.261109",
+        "offer": "WindowsServer",
+        "publisher": "MicrosoftWindowsServer",
+        "sku": "2025-Datacenter-Azure-Edition",
+        "version": "26100.33812.261109"
+      },
+      "dataDisks": [
+        {
+          "name": "ArcBox-Client-VMsDisk",
+          "lun": 0,
+          "diskSizeGB": 1024
+        }
+      ],
+      "nics": 1,
+      "contributorAtGroup": 1
+    },
+    "resources": [
+      {
+        "type": "Microsoft.Compute/disks",
+        "total": 2,
+        "tagged": 2
+      },
+      {
+        "type": "Microsoft.Compute/virtualMachines",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Compute/virtualMachines/extensions",
+        "total": 2,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Insights/actiongroups",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Insights/dataCollectionRules",
+        "total": 2,
+        "tagged": 2
+      },
+      {
+        "type": "Microsoft.Insights/metricalerts",
+        "total": 10,
+        "tagged": 10
+      },
+      {
+        "type": "Microsoft.Insights/scheduledqueryrules",
+        "total": 11,
+        "tagged": 11
+      },
+      {
+        "type": "Microsoft.Insights/workbooks",
+        "total": 3,
+        "tagged": 3
+      },
+      {
+        "type": "Microsoft.Network/networkInterfaces",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Network/networkSecurityGroups",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Network/publicIPAddresses",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Network/virtualNetworks",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.OperationalInsights/workspaces",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.OperationsManagement/solutions",
+        "total": 3,
+        "tagged": 2
+      },
+      {
+        "type": "Microsoft.Portal/dashboards",
+        "total": 1,
+        "tagged": 1
+      },
+      {
+        "type": "Microsoft.Storage/storageAccounts",
+        "total": 1,
+        "tagged": 1
+      }
+    ],
+    "arcMachines": 0
+  },
+  "bootstrap": {
+    "marker": "ARCBOX-0013-READ-V1",
+    "release": "d917d528f9bb842461e706ebcc0c636cc18c01ff",
+    "observedUtc": "2026-12-04T09:54:22.3241378Z",
+    "bootUtc": "2026-12-04T09:42:00.310309Z",
+    "guestBuild": "26100.33730",
+    "edition": "ServerTurbine",
+    "installationType": "Server",
+    "startupJournalPresent": true,
+    "startupOpenCount": 1,
+    "vmms": "",
+    "eventNames": [
+      "StartupOpened",
+      "DispatchRequested",
+      "created",
+      "ScriptEntryConfirmed",
+      "failed"
+    ],
+    "machineRunMatches": true,
+    "samplerTask": {
+      "state": "Running",
+      "principalIsSystem": true
+    },
+    "workerTask": null,
+    "failureStage": "artifacts",
+    "failureDecision": "private-hash",
+    "samplerFilePresent": true
+  },
+  "artifactPins": [
+    {
+      "artifact": "ArcServersLogonScript.ps1",
+      "embedded": "aa2694bbfe7baf3e812eea720ab1aba3db3c15ee8aadb9b506cc479be899fd9d",
+      "published": "89bbdd1721decb131318a4c499bfdef6c8f064b1429618f7856d81e3fa79b8ae",
+      "matches": false
+    },
+    {
+      "artifact": "installArcAgentUbuntu.sh",
+      "embedded": "7c85ec52d554abecd685a664862b679a141d1178d090fb5787cdd4a6a7a98227",
+      "published": "7c85ec52d554abecd685a664862b679a141d1178d090fb5787cdd4a6a7a98227",
+      "matches": true
+    },
+    {
+      "artifact": "arcbox_apt.py",
+      "embedded": "33cfb095795c2ac3180320c7d78389222be2e472dbb298082bbb2d79d53ab5ff",
+      "published": "33cfb095795c2ac3180320c7d78389222be2e472dbb298082bbb2d79d53ab5ff",
+      "matches": true
+    },
+    {
+      "artifact": "ArcBox.LinuxShell.sh",
+      "embedded": "95f97685dcf3993f3847357b7e449218090b5baf78a4802c379a6122ca268036",
+      "published": "95f97685dcf3993f3847357b7e449218090b5baf78a4802c379a6122ca268036",
+      "matches": true
+    }
+  ],
+  "operations": {
+    "clientVmDeployment": [
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "7589899f-45cf-50a5-99b6-6157f348b66b",
+        "resourceType": "Microsoft.Authorization/roleAssignments",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:41.575644+00:00"
+      },
+      {
+        "errorCode": "VMExtensionProvisioningError",
+        "operation": "Create",
+        "resourceName": "ArcBox-Client/Bootstrap",
+        "resourceType": "Microsoft.Compute/virtualMachines/extensions",
+        "state": "Failed",
+        "statusCode": "Conflict",
+        "utc": "2026-12-04T09:42:30.048162+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Read",
+        "resourceName": "ArcBox-Client",
+        "resourceType": "Microsoft.Compute/virtualMachines",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:41.575644+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "ArcBox-Client",
+        "resourceType": "Microsoft.Compute/virtualMachines",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:41.575644+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "ArcBox-Client-NIC",
+        "resourceType": "Microsoft.Network/networkInterfaces",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:34.898714+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Read",
+        "resourceName": "ArcBox-Client-PIP",
+        "resourceType": "Microsoft.Network/publicIPAddresses",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:32.046783+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "ArcBox-Client-PIP",
+        "resourceType": "Microsoft.Network/publicIPAddresses",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:32.046783+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "ArcBox-Client-VMsDisk",
+        "resourceType": "Microsoft.Compute/disks",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:32.046783+00:00"
+      }
+    ],
+    "monitoringResources": [
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Unexpected System Shutdown",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:22.971623+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Free Space Percent",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:23.184074+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Processor Time Percent",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:23.105353+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Memory Commited Bytes in use Percent",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:23.630683+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Memory Pages per Sec",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:22.971623+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Avg. Disk sec per Read",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:23.386206+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Current Queue Length",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:24.089684+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Idle Time Percent",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:22.971623+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Avg. Disk sec per Write",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:22.971623+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Heartbeat Missed",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:23.250095+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Memory Available MBytes",
+        "resourceType": "Microsoft.Insights/metricAlerts",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:22.971623+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "a8013c8c-86f7-52a1-b7c3-8901a7d9b5bf",
+        "resourceType": "Microsoft.Portal/dashboards",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:21.832230+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Current Queue Length",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Memory Commited Bytes in use Percent",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Avg. Disk sec per Read",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Heartbeat Missed",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Free Space Percent",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Processor Time Percent",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "ag-arc-servers",
+        "resourceType": "Microsoft.Insights/actionGroups",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Memory Available MBytes",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Idle Time Percent",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "LogicalDisk Avg. Disk sec per Write",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "Memory Pages per Sec",
+        "resourceType": "Microsoft.Insights/scheduledQueryRules",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "d1cb141c-ca04-5166-b33d-ca76d2a6bc0f",
+        "resourceType": "Microsoft.Insights/workbooks",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "19f0fd28-3115-5b15-8119-919716685fba",
+        "resourceType": "Microsoft.Insights/workbooks",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "5b49a4ca-af16-5d1d-9f0c-9559bda29d7d",
+        "resourceType": "Microsoft.Insights/workbooks",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:20.337340+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "EvaluateDeploymentOutput",
+        "resourceName": null,
+        "resourceType": null,
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:28.423147+00:00"
+      }
+    ],
+    "dataCollectionRules": [
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "arcbox-ama-ct-dcr",
+        "resourceType": "Microsoft.Insights/dataCollectionRules",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:20.660668+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "arcbox-ama-vmi-perfAndda-dcr",
+        "resourceType": "Microsoft.Insights/dataCollectionRules",
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:20.660668+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "Create",
+        "resourceName": "ChangeTracking(ArcBox-LA-r0013-2025)",
+        "resourceType": "Microsoft.OperationsManagement/solutions",
+        "state": "Succeeded",
+        "statusCode": "Created",
+        "utc": "2026-12-04T09:41:20.660668+00:00"
+      },
+      {
+        "errorCode": null,
+        "operation": "EvaluateDeploymentOutput",
+        "resourceName": null,
+        "resourceType": null,
+        "state": "Succeeded",
+        "statusCode": "OK",
+        "utc": "2026-12-04T09:41:24.767039+00:00"
+      }
+    ]
+  },
+  "retention": "Run 0013 only exception; no deletion"
+}

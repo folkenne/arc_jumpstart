@@ -1,0 +1,74 @@
+[
+  {
+    "errorCode": "DeploymentFailed",
+    "operation": "Create",
+    "resourceName": "clientVmDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Failed",
+    "statusCode": "Conflict",
+    "utc": "2026-12-04T09:41:27.279819+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "dataCollectionRules",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:40:28.370404+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "monitoringResources",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:41:16.277592+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "dataCollectionRules",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:40:28.370404+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "mgmtArtifactsAndPolicyDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:40:28.370404+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "stagingStorageAccountDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:40:28.370404+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "mgmtArtifactsAndPolicyDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:40:28.370404+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "stagingStorageAccountDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T09:40:28.370404+00:00"
+  }
+]

@@ -1,0 +1,34 @@
+{
+  "outcome": "passed",
+  "stage": "provider",
+  "httpStatus": 200,
+  "requestId": "b256f3e5-6e77-4fb0-9ed3-9739466c206f",
+  "warningCount": 3,
+  "correlationId": "6cdc268b-ec4f-49d0-9525-e555a5a686a3",
+  "run": "0013",
+  "location": "swedencentral",
+  "azureDeploymentApiVersion": "2025-04-01",
+  "release": "d917d528f9bb842461e706ebcc0c636cc18c01ff",
+  "manifestSha256": "d26bb1e99bd66b69d8819729359116303221a0e3ca29cbf753336af4c74726c0",
+  "diagnostics": [
+    {
+      "code": "NestedDeploymentShortCircuited",
+      "level": "Warning",
+      "target": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0013/providers/Microsoft.Resources/deployments/clientVmDeployment",
+      "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance."
+    },
+    {
+      "code": "NestedDeploymentShortCircuited",
+      "level": "Warning",
+      "target": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0013/providers/Microsoft.Resources/deployments/monitoringResources",
+      "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance."
+    },
+    {
+      "code": "NestedDeploymentShortCircuited",
+      "level": "Warning",
+      "target": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0013/providers/Microsoft.Resources/deployments/dataCollectionRules",
+      "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance."
+    }
+  ],
+  "observedUtc": "2026-12-03T23:19:34.228675+00:00"
+}
