@@ -1789,9 +1789,68 @@ function Get-ArcBoxHyperVServicing {
     }
 }
 
+function Invoke-ArcBoxHyperVBcd([string[]]$Arguments) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = & "$env:SystemRoot\System32\bcdedit.exe" @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "BCDEdit $($Arguments[0]) failed (exit $LASTEXITCODE)." }
+    $text
+}
+
+function Get-ArcBoxHyperVBcd {
+    $seen = @{}
+    $queue = [Collections.Generic.Queue[object]]::new()
+    $queue.Enqueue(@{id='{current}';depth=0})
+    $entries = @()
+    while ($queue.Count) {
+        $node = $queue.Dequeue()
+        if ($seen.ContainsKey($node.id)) { continue }
+        if ($seen.Count -ge 16) { throw 'BCD inheritance exceeds the reviewed bound.' }
+        $seen[$node.id] = $true
+        $lines = @(Invoke-ArcBoxHyperVBcd -Arguments @('/enum',$node.id))
+        $identifiers = @($lines | Where-Object { $_ -match '^\s*identifier\b' })
+        if ($identifiers.Count -ne 1 -or
+            $identifiers[0] -notmatch '^\s*identifier[ \t]+(\{[a-zA-Z0-9-]+\})\s*$' -or
+            $Matches[1] -ine $node.id) {
+            throw "BCDEdit enumeration did not identify the requested entry $($node.id)."
+        }
+        $value = 'not_explicit'
+        $inherits = $false
+        $inheritSeen = $false
+        foreach ($line in $lines) {
+            if ($line -match '^\s*hypervisorlaunchtype\b') {
+                if ($value -ne 'not_explicit' -or $line -notmatch '^\s*hypervisorlaunchtype[ \t]+(Auto|Off)\s*$') {
+                    throw 'Unrecognized or ambiguous BCD hypervisor launch type.'
+                }
+                $value = $Matches[1]
+            }
+            if ($line -match '^\s*inherit\b') {
+                if ($inheritSeen -or $line -notmatch '^\s*inherit[ \t]+(\{[a-zA-Z0-9-]+\})\s*$') {
+                    throw "Unreadable BCD inheritance in $($node.id)."
+                }
+                $inheritSeen = $true
+                $inherits = $true
+                $queue.Enqueue(@{id=$Matches[1];depth=$node.depth+1})
+            } elseif ($line -match '^\s*\{') {
+                if (!$inherits -or $line -notmatch '^[ \t]+(\{[a-zA-Z0-9-]+\})\s*$') {
+                    throw "Unreadable BCD inheritance continuation in $($node.id)."
+                }
+                $queue.Enqueue(@{id=$Matches[1];depth=$node.depth+1})
+            } else { $inherits = $false }
+        }
+        $entries += @{entry=$node.id;depth=$node.depth;value=$value}
+    }
+    $found = @($entries | Where-Object { $_.value -ne 'not_explicit' } | Sort-Object { $_.depth })
+    if ($found.Count -and @($found | Where-Object { $_.depth -eq $found[0].depth } |
+        ForEach-Object { $_.value } | Sort-Object -Unique).Count -gt 1) {
+        throw 'Conflicting inherited BCD hypervisor launch types.'
+    }
+    @{effective=$(if ($found.Count) {$found[0].value} else {'not_explicit'});entries=$entries}
+}
+
 function Get-ArcBoxHyperVStep {
     param([string]$Work, [string]$Boot, [bool]$Resume)
     $pending = Join-Path $Work 'hyperv-servicing.json'
+    $bcdDone = Join-Path $Work 'hyperv-bcd-write.ok'
     $started = Join-Path $Work 'hyperv-install.started'
     $done = Join-Path $Work 'hyperv-install.ok'
     if (Test-Path -LiteralPath $done) {
@@ -1809,26 +1868,52 @@ function Get-ArcBoxHyperVStep {
         $intent = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
         if ([datetimeoffset]$Boot -le [datetimeoffset]$intent.boot -or
             [datetimeoffset]::UtcNow -ge [datetimeoffset]$intent.untilUtc) {
-            throw 'The bounded SYSTEM servicing resume requires a new boot before its deadline.'
+            throw 'The bounded SYSTEM pre-install resume requires a new boot before its deadline.'
+        }
+        if ($intent.bcdWriteRequired -isnot [bool] -or $intent.writeReceipt -cnotmatch '\A[a-f0-9]{32}\z') {
+            throw 'Invalid pre-install reboot receipt.'
+        }
+        if ($intent.bcdWriteRequired -and
+            (!(Test-Path -LiteralPath $bcdDone -PathType Leaf) -or [IO.File]::ReadAllText($bcdDone) -cne $intent.writeReceipt)) {
+            throw 'BCD preparation was interrupted or not verified. Do not retry the write automatically.'
         }
     } elseif (Test-Path -LiteralPath $pending) {
         throw 'A servicing reboot was already requested. Do not request it again.'
     }
 
+    $bcd = Get-ArcBoxHyperVBcd
     $servicing = Get-ArcBoxHyperVServicing
     $wmi = @()
     try {
         $wmi = @(Get-CimInstance Win32_Processor -ErrorAction Stop |
             Select-Object VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions)
     } catch { Write-Verbose 'WMI virtualization data was unavailable.' }
-    $when = if ($Resume) { 'after servicing reboot' } else { 'before Hyper-V installation' }
-    Write-ArcBoxJournal features INFO "Servicing state $when. WMI flags are diagnostic only." `
-        -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot; servicing=$servicing; wmi=$wmi} -DetailedOnly -Durable
-    if ($servicing.Values -contains $true) {
-        if ($Resume) { throw 'Servicing still requires a restart after the one permitted pre-install reboot.' }
-        $intent = @{boot=$Boot;untilUtc=[datetimeoffset]::UtcNow.AddMinutes(30).ToString('o')}
+    $when = if ($Resume) { 'after the pre-install reboot' } else { 'before Hyper-V installation' }
+    Write-ArcBoxJournal features INFO "Servicing and BCD state $when. WMI flags are diagnostic only." `
+        -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot; servicing=$servicing; bcd=$bcd; wmi=$wmi} -DetailedOnly -Durable
+    $servicingPending = $servicing.Values -contains $true
+    $bcdWriteRequired = $bcd.effective -ne 'Auto'
+    if ($Resume) {
+        if ($bcdWriteRequired) { throw 'BCD Auto is not verified after the one permitted pre-install reboot.' }
+        if ($servicingPending) { throw 'Servicing still requires a restart after the one permitted pre-install reboot.' }
+        return 'install'
+    }
+    if ($servicingPending -or $bcdWriteRequired) {
+        $intent = @{boot=$Boot;untilUtc=[datetimeoffset]::UtcNow.AddMinutes(30).ToString('o');
+            bcdWriteRequired=$bcdWriteRequired;servicingPending=$servicingPending;writeReceipt=[guid]::NewGuid().ToString('N')}
         Write-ArcBoxHyperVMarker $pending ($intent | ConvertTo-Json -Compress)
-        Write-ArcBoxJournal reboot INFO 'Hyper-V installation is deferred to SYSTEM after one servicing reboot.' -Durable
+        if ($bcdWriteRequired) {
+            Invoke-ArcBoxOperation features 'Set Hyper-V BCD launch type' 'Windows boot loader' {
+                $null = Invoke-ArcBoxHyperVBcd -Arguments @('/set','{current}','hypervisorlaunchtype','Auto')
+                $verified = Get-ArcBoxHyperVBcd
+                if ($verified.effective -ne 'Auto' -or $verified.entries[0].value -ne 'Auto') {
+                    throw 'Explicit BCD Auto did not verify after the write.'
+                }
+                Write-ArcBoxHyperVMarker $bcdDone $intent.writeReceipt
+            }
+        }
+        Write-ArcBoxJournal reboot INFO 'Hyper-V installation is deferred to SYSTEM after one pre-install reboot.' `
+            -Detail @{bcdWriteRequired=$bcdWriteRequired;servicingPending=$servicingPending} -Durable
         return 'servicing-reboot'
     }
     return 'install'

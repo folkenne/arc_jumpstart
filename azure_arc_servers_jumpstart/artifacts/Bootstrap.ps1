@@ -472,7 +472,7 @@ Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxClientReboot' {
 }
 Write-ArcBoxHostEvent reboot requested
 if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
-    Write-ArcBoxJournal bootstrap INFO 'Bootstrap staged the SYSTEM continuation; Hyper-V installation and lab readiness are not yet verified.' -Durable
+    Write-ArcBoxJournal bootstrap INFO 'Bootstrap staged the SYSTEM continuation after a pre-install reboot; Hyper-V installation and lab readiness are not yet verified.' -Durable
 } else {
     Write-ArcBoxHostEvent bootstrap ok
 }
