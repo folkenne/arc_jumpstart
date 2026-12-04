@@ -1,0 +1,83 @@
+[
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ee037dee-7017-5a17-9f4c-55a31ab05360",
+    "resourceType": "Microsoft.Authorization/roleAssignments",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "utc": "2026-12-04T16:21:34.489620+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ArcBox-Client/Bootstrap",
+    "resourceType": "Microsoft.Compute/virtualMachines/extensions",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:45.607050+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "ArcBox-Client",
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:21:34.489620+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ArcBox-Client",
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:45.607050+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ArcBox-Client-NIC",
+    "resourceType": "Microsoft.Network/networkInterfaces",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:41.918461+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "ArcBox-Client-PIP",
+    "resourceType": "Microsoft.Network/publicIPAddresses",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:38.406590+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ArcBox-Client-PIP",
+    "resourceType": "Microsoft.Network/publicIPAddresses",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:38.406590+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ArcBox-Client-VMsDisk",
+    "resourceType": "Microsoft.Compute/disks",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:38.406590+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "EvaluateDeploymentOutput",
+    "resourceName": null,
+    "resourceType": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:29:05.889090+00:00"
+  }
+]

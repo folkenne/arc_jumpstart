@@ -1,0 +1,103 @@
+{
+  "observedUtc": "2026-12-04T16:16:56.8043581Z",
+  "target": "rg-arcbox-itpro-r0015",
+  "region": "swedencentral",
+  "originalActorVerified": true,
+  "scope": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0015",
+  "counted": 3,
+  "protected0002": true,
+  "groupAbsent": true,
+  "historical": [
+    {
+      "group": "rg-arcbox-itpro-r0003",
+      "resources": 44
+    },
+    {
+      "group": "rg-arcbox-itpro-r0011",
+      "resources": 48
+    },
+    {
+      "group": "rg-arcbox-itpro-r0010",
+      "resources": 55
+    },
+    {
+      "group": "rg-arcbox-itpro-r0012",
+      "resources": 0
+    }
+  ],
+  "sku": "Standard_E8s_v5",
+  "image": "26100.33812.261109",
+  "quota": [
+    {
+      "name": "standardESv5Family",
+      "headroom": 68
+    },
+    {
+      "name": "cores",
+      "headroom": 40
+    }
+  ],
+  "providerRegistration": [
+    {
+      "name": "Microsoft.Authorization",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.HybridCompute",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.Insights",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.Compute",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.OperationsManagement",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.OperationalInsights",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.Portal",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.Network",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.Resources",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.SecurityInsights",
+      "state": "Registered"
+    },
+    {
+      "name": "Microsoft.Storage",
+      "state": "Registered"
+    }
+  ],
+  "cseVersions": [
+    "1.10.10",
+    "1.10.12",
+    "1.10.14",
+    "1.10.15",
+    "1.10.16",
+    "1.10.17",
+    "1.10.19",
+    "1.10.20",
+    "1.10.21",
+    "1.10.22",
+    "1.10.24",
+    "1.10.3",
+    "1.10.5",
+    "1.10.8",
+    "1.10.9"
+  ]
+}

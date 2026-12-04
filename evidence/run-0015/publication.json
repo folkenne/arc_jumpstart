@@ -1,0 +1,47 @@
+{
+  "ref": "refs/heads/arcbox-run-0015",
+  "release": "f869c54115994ee227580ba5eb8b7dc69bc280c3",
+  "manifestSha256": "bc36f2bbb945b1b66103ec9d6bca3bd6580dcfc8e2d216047018977517505a5c",
+  "forkPinsVerified": [
+    "ArcServersLogonScript.ps1",
+    "installArcAgentUbuntu.sh",
+    "arcbox_apt.py",
+    "ArcBox.LinuxShell.sh"
+  ],
+  "externalPinsNotPartOfFork": [
+    "testDefenderForSQL.ps1",
+    "SqlAdvancedThreatProtectionShell.psm1"
+  ],
+  "files": {
+    "LICENSE": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+    "azure_arc_servers_jumpstart/artifacts/AdventureWorksLT2019.bak": "3939ae42c8d576cbffc8097b1ac64ae259103d26ede949f4f53beaac1f022969",
+    "azure_arc_servers_jumpstart/artifacts/ArcBox.Host.ps1": "1ce58e03710d8243d861f154de2f2e377ce5f151a23fa4c48e268374625efd3d",
+    "azure_arc_servers_jumpstart/artifacts/ArcBox.LinuxShell.sh": "95f97685dcf3993f3847357b7e449218090b5baf78a4802c379a6122ca268036",
+    "azure_arc_servers_jumpstart/artifacts/ArcBox.Machine.ps1": "caebe3651dd2967604b786be2cbb4f82729b300ba142df42fca991455c43af7a",
+    "azure_arc_servers_jumpstart/artifacts/ArcBox.Modules.lock.json": "64237ff6e31edcb131456811f4709b9ac26a414c8cacd8b90ec5cb387aacd7dd",
+    "azure_arc_servers_jumpstart/artifacts/ArcBox.Modules.ps1": "02d5653bb892fe5bd32366b0e858f90bdccd0e24f47cb72f047a86741ebecd0e",
+    "azure_arc_servers_jumpstart/artifacts/ArcBoxPostReboot.ps1": "4d933307befcbb44a2dfda6fe0dccfa8b5101abf7c1531f4acc7247ee00ad6d3",
+    "azure_arc_servers_jumpstart/artifacts/ArcServersLogonScript.ps1": "89bbdd1721decb131318a4c499bfdef6c8f064b1429618f7856d81e3fa79b8ae",
+    "azure_arc_servers_jumpstart/artifacts/Bootstrap.ps1": "185a9261bfe5addb9be09b2ce7be387f49742727d0efab5e7a46131d24e54096",
+    "azure_arc_servers_jumpstart/artifacts/InstallArcSQLExtensionAtScale.ps1": "a69e570ea0295f59b4b3603781be51dd461388f40a915866201145f2e6a51e9e",
+    "azure_arc_servers_jumpstart/artifacts/Invoke-ArcBoxBootstrapStartup.ps1": "c9b2479032d692341a0f2e549e26f4525369d7af6eb541a06f81a171333e2135",
+    "azure_arc_servers_jumpstart/artifacts/LogInstructions.txt": "4d1b47d7e500005dca7073a34443290485c08b23ea80f7a8bc4defe751d0ff3a",
+    "azure_arc_servers_jumpstart/artifacts/Measure-ArcBoxHost.ps1": "31f9b6006906d1651e9c00fcd0f315d0a6c2aa899aeef972c3cdeb1be6b2b48d",
+    "azure_arc_servers_jumpstart/artifacts/MonitorWorkbookLogonScript.ps1": "83961f4e8439ff57585e0cc66b3f25d359a5358a6d9803994e8b7b400ab61615",
+    "azure_arc_servers_jumpstart/artifacts/PSProfile.ps1": "38ed2177d3ee048ee18aea0244f8764bbb5994b52db21ee26398e5e4709c0331",
+    "azure_arc_servers_jumpstart/artifacts/arcbox_apt.py": "33cfb095795c2ac3180320c7d78389222be2e472dbb298082bbb2d79d53ab5ff",
+    "azure_arc_servers_jumpstart/artifacts/ct.txt": "3fc97c1eb8289a4a4acce164e8a7e94bc9ae21edf89bfcef2ff446949f069be1",
+    "azure_arc_servers_jumpstart/artifacts/dsc/common.dsc.yml": "4bec8771ed723cde4b0b77ec99a28f77de4b3d94d1499e8321e655762b0daf71",
+    "azure_arc_servers_jumpstart/artifacts/dsc/itpro.dsc.yml": "4485dc41d1aa4002592222dafb494e8467450b34b61ef10dbf1a0eeda2bb0c9f",
+    "azure_arc_servers_jumpstart/artifacts/dsc/virtual_machines_itpro.dsc.yml": "9f344faf74147548058ab3c64bd92a27281b45fb81275cf6107cc4a9c27fa936",
+    "azure_arc_servers_jumpstart/artifacts/installArcAgent.ps1": "67a82644be903b10cced98fdef25940fa0e935ca105a4741798afceca7162164",
+    "azure_arc_servers_jumpstart/artifacts/installArcAgentUbuntu.sh": "7c85ec52d554abecd685a664862b679a141d1178d090fb5787cdd4a6a7a98227",
+    "azure_arc_servers_jumpstart/artifacts/mgmtMonitorWorkbook.parameters.json": "68adf28f16812e4c58c3eff4ec81092e655b7b57dfb28c0c327d332d0e6df89c",
+    "azure_arc_servers_jumpstart/artifacts/mgmtMonitorWorkbookITPro.json": "b2b595710eda6432de920abb06091a8c60397e0ff3763ad132b4c20154eddf65",
+    "azure_arc_servers_jumpstart/artifacts/monitoring/arc-inventory-workbook.json": "8bd1c23729156113de3344ebbc2e8c37889c0f97ba22f7bbfe5b99509aa37eb6",
+    "azure_arc_servers_jumpstart/artifacts/monitoring/arc-osperformance-workbook.json": "f75fa66ddfccecfb26cbbe23e9742995e79e4236ed2d9823c5485c04811b8979",
+    "azure_arc_servers_jumpstart/artifacts/squid.conf": "08460cc24d3c647138177268b4dfe2b6afa8b699c88406cef82efd144e970d26",
+    "azure_arc_servers_jumpstart/artifacts/testDefenderForServers.cmd": "40c68e2f4e38e3b78109f68a737b7476da788860649fcddf2827959231596ae4",
+    "azure_arc_servers_jumpstart/artifacts/whitelist.txt": "82e5c14d691cc90e6e82367ab1d2382f3e1ab806ebcf3d62f756cef56769d35b"
+  }
+}

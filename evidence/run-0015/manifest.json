@@ -1,0 +1,17 @@
+{
+  "run": "0015",
+  "release": "f869c54115994ee227580ba5eb8b7dc69bc280c3",
+  "files": {
+    "evidence/run-0015/provider-validation.json": "5a773ed92654c4a3a02c9acccbc7729e5adf4b021666b991e0fa9c5319ce1df5",
+    "evidence/run-0015/publication.json": "ebf96d42131a258f817142f5320c6c93c1112c83a9de4e0c815bdc4813991543",
+    "evidence/run-0015/execution-preflight.json": "1828e5606a1411751d2f1da5e5d7b51633384b6ad67204aa8c7951e6dd4e6e9c",
+    "evidence/run-0015/operator-manifest.json": "33ff25dddf45be3bd3e785d644f962864e2942e5d50ea71e8d2da60a2f916476",
+    "evidence/run-0015/dashboard.json": "f9d1aa88ec54ff538dad23207e7a74f5e495b6362e865a58cc48739a62b36801",
+    "evidence/run-0015/acceptance.json": "2c0561b12d87b038c87a6851118c4548c31778ac2e9b75000efc43a34d4eca63",
+    "evidence/run-0015/operations-arcbox-itpro-r0015.json": "773f3c7e1f1e056645b56e94c69cef1a51d6764b578bba1e9987bc61e1cb25b1",
+    "evidence/run-0015/operations-clientVmDeployment.json": "f074de6f368ff41c04da4d59ecb2330da7f1eee96364fe22d613bb777b1c4cf1",
+    "evidence/run-0015/operations-monitoringResources.json": "fe26bfdc567c57f48a77eced2b42f35a4214a99f62e0a03d405f9f793bcdc330",
+    "evidence/run-0015/operations-dataCollectionRules.json": "aa8cb21271716e834e678666e678ebe5917ddf97951aa449cc65fe614280ae2c",
+    "evidence/run-0015/README.md": "0497d573f698ad11512898379c8e543c1999e079341a292ebdecd7678b8a2e92"
+  }
+}

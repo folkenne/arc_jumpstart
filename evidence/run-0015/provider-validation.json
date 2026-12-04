@@ -1,0 +1,33 @@
+{
+  "outcome": "passed",
+  "stage": "provider",
+  "httpStatus": 200,
+  "requestId": "53d26a4b-9afa-49e1-94c7-6b6849b2f848",
+  "warningCount": 3,
+  "correlationId": "cc5750a1-12b4-425b-a522-d3166108a72a",
+  "deploymentId": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0015/providers/Microsoft.Resources/deployments/arcbox-itpro-r0015",
+  "manifestSha256": "bc36f2bbb945b1b66103ec9d6bca3bd6580dcfc8e2d216047018977517505a5c",
+  "release": "f869c54115994ee227580ba5eb8b7dc69bc280c3",
+  "validationLevel": "Provider",
+  "observedUtc": "2026-12-04T16:19:33.618565+00:00",
+  "diagnostics": [
+    {
+      "level": "Warning",
+      "code": "NestedDeploymentShortCircuited",
+      "target": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0015/providers/Microsoft.Resources/deployments/clientVmDeployment",
+      "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance."
+    },
+    {
+      "level": "Warning",
+      "code": "NestedDeploymentShortCircuited",
+      "target": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0015/providers/Microsoft.Resources/deployments/monitoringResources",
+      "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance."
+    },
+    {
+      "level": "Warning",
+      "code": "NestedDeploymentShortCircuited",
+      "target": "/subscriptions/<subscription-redacted>/resourceGroups/rg-arcbox-itpro-r0015/providers/Microsoft.Resources/deployments/dataCollectionRules",
+      "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance."
+    }
+  ]
+}

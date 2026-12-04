@@ -1,0 +1,168 @@
+{
+  "run": "0015",
+  "release": "f869c54115994ee227580ba5eb8b7dc69bc280c3",
+  "arm": "Succeeded",
+  "verdict": "Failed",
+  "requestId": "f796f03e-1b73-482a-99fb-c9dc55191aa4",
+  "correlationId": "c63d3644-9756-43a0-bb3f-0c85570ac66d",
+  "branches": [
+    {
+      "correlation": "c63d3644-9756-43a0-bb3f-0c85570ac66d",
+      "errorCode": null,
+      "name": "clientVmDeployment",
+      "state": "Succeeded",
+      "utc": "2026-12-04T17:29:06.23808+01:00"
+    },
+    {
+      "correlation": "c63d3644-9756-43a0-bb3f-0c85570ac66d",
+      "errorCode": null,
+      "name": "monitoringResources",
+      "state": "Succeeded",
+      "utc": "2026-12-04T17:20:36.919273+01:00"
+    },
+    {
+      "correlation": "c63d3644-9756-43a0-bb3f-0c85570ac66d",
+      "errorCode": null,
+      "name": "dataCollectionRules",
+      "state": "Succeeded",
+      "utc": "2026-12-04T17:20:31.718715+01:00"
+    }
+  ],
+  "armTerminal": "2026-12-04T17:29:08.650787+01:00",
+  "host": {
+    "sku": "Standard_E8s_v5",
+    "security": "Standard",
+    "image": "26100.33812.261109",
+    "location": "swedencentral"
+  },
+  "servicing": [
+    {
+      "flags": {
+        "cbsReboot": false,
+        "cbsPackages": false,
+        "wuReboot": false,
+        "pendingFileRenames": true,
+        "winsxsPendingXml": false
+      },
+      "boot": "2026-12-04T16:21:02.5Z",
+      "id": "ed4639be01d848d086058110ee68b388",
+      "at": "2026-12-04T16:28:49.5328627Z"
+    },
+    {
+      "flags": {
+        "cbsReboot": false,
+        "cbsPackages": false,
+        "wuReboot": false,
+        "pendingFileRenames": false,
+        "winsxsPendingXml": false
+      },
+      "boot": "2026-12-04T16:31:00.5Z",
+      "id": "c2e3d5ca35264581ba6a8d37426a4175",
+      "at": "2026-12-04T16:31:28.1110267Z"
+    }
+  ],
+  "pins": [
+    {
+      "boot": "2026-12-04T16:21:02.5Z",
+      "id": "ec1ad85f1f694a83a73f4f4f12d88671",
+      "at": "2026-12-04T16:23:20.0480704Z"
+    }
+  ],
+  "terminalGuestStages": [
+    {
+      "at": "2026-12-04T16:28:49.8780826Z",
+      "boot": "2026-12-04T16:21:02.5Z",
+      "id": "14a47701860b4b928a3498cfe16bc298",
+      "stage": "reboot",
+      "script": "Bootstrap.ps1",
+      "sequence": 941,
+      "state": "requested"
+    },
+    {
+      "at": "2026-12-04T16:31:47.5393341Z",
+      "boot": "2026-12-04T16:31:00.5Z",
+      "id": "0165c6a771e442058f3175b895c9f30d",
+      "stage": "features",
+      "script": "ArcBoxPostReboot.ps1",
+      "sequence": 952,
+      "state": "failed"
+    },
+    {
+      "at": "2026-12-04T16:31:47.5842725Z",
+      "boot": "2026-12-04T16:31:00.5Z",
+      "id": "120f8f41911f46618a336207adea39ad",
+      "stage": "post-reboot",
+      "script": "ArcBoxPostReboot.ps1",
+      "sequence": 954,
+      "state": "failed"
+    }
+  ],
+  "systemStartupEvents": [
+    {
+      "contextSystem": true,
+      "event": 100,
+      "at": "2026-12-04T16:31:04.8376339Z"
+    },
+    {
+      "contextSystem": true,
+      "event": 102,
+      "at": "2026-12-04T16:31:47.9127269Z"
+    }
+  ],
+  "hyperVInstalled": false,
+  "vmms": "not_observed",
+  "guestOsEvidenceCount": 0,
+  "vmp": "Disabled",
+  "nativeError": {
+    "observedUtc": "2026-12-04T16:36:27.4894196Z",
+    "bytes": 17981,
+    "sha256": "31e4d90e22bd8f1ee2c49f0bd1f38c4cb86686226be3563573080a9695603a37",
+    "errorId": "Alteration_PrerequisiteCheck_Failed,Microsoft.Windows.ServerManager.Commands.AddWindowsFeatureCommand",
+    "matchedNativeMessages": [
+      "A prerequisite check for the Hyper-V feature failed.",
+      "Hyper-V cannot be installed because virtualization support is not enabled in the BIOS."
+    ]
+  },
+  "rawPrivateCapture": "not_retrieved",
+  "dashboard": {
+    "sha256": "f9d1aa88ec54ff538dad23207e7a74f5e495b6362e865a58cc48739a62b36801",
+    "importChecks": 13,
+    "visible": [
+      "Prepare Windows features Failed \u203a",
+      "Restart ArcBox client Unknown state requested \u203a"
+    ]
+  },
+  "inventory": {
+    "observedUtc": "2026-12-04T16:40:53.2212917Z",
+    "arcCount": 0,
+    "dcrCount": 2,
+    "inboundAllow": 0,
+    "vm": {
+      "agent": [
+        "ProvisioningState/succeeded"
+      ],
+      "extensions": [
+        {
+          "name": "AzurePolicyforWindows",
+          "statuses": [
+            "ProvisioningState/succeeded"
+          ]
+        },
+        {
+          "name": "Bootstrap",
+          "statuses": [
+            "ProvisioningState/succeeded"
+          ]
+        }
+      ],
+      "vm": [
+        "ProvisioningState/succeeded",
+        "PowerState/running"
+      ]
+    }
+  },
+  "student": "not_reached",
+  "map": "not_reached",
+  "ingestion": "not_verified",
+  "noRdpOrTemporaryRuleOpened": true
+}

@@ -1,0 +1,38 @@
+[
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "arcbox-ama-ct-dcr",
+    "resourceType": "Microsoft.Insights/dataCollectionRules",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:28.060965+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "arcbox-ama-vmi-perfAndda-dcr",
+    "resourceType": "Microsoft.Insights/dataCollectionRules",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:28.060965+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "ChangeTracking(ArcBox-LA-r0015)",
+    "resourceType": "Microsoft.OperationsManagement/solutions",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "utc": "2026-12-04T16:20:28.060965+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "EvaluateDeploymentOutput",
+    "resourceName": null,
+    "resourceType": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:31.406818+00:00"
+  }
+]

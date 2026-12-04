@@ -1,0 +1,83 @@
+[
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "clientVmDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:35.138453+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "dataCollectionRules",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:19:41.501633+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "monitoringResources",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:20:24.704121+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "dataCollectionRules",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:19:41.501633+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "mgmtArtifactsAndPolicyDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:19:41.501633+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Read",
+    "resourceName": "stagingStorageAccountDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:19:41.501633+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "mgmtArtifactsAndPolicyDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:19:41.501633+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "Create",
+    "resourceName": "stagingStorageAccountDeployment",
+    "resourceType": "Microsoft.Resources/deployments",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:19:41.501633+00:00"
+  },
+  {
+    "errorCode": null,
+    "operation": "EvaluateDeploymentOutput",
+    "resourceName": null,
+    "resourceType": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "utc": "2026-12-04T16:29:08.315878+00:00"
+  }
+]

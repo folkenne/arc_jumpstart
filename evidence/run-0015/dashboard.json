@@ -1,0 +1,329 @@
+{
+  "schemaVersion": 2,
+  "runId": "0015",
+  "attemptAlias": "attempt-9b01689c5b6232cccdfdf2db5660ea7c",
+  "release": "f869c54115994ee227580ba5eb8b7dc69bc280c3",
+  "synthetic": false,
+  "startUtc": "2026-12-04T16:19:35.097355Z",
+  "endUtc": "2026-12-04T16:33:44.871183Z",
+  "endBasis": "last-confirmed-observation",
+  "durationSeconds": 849.773828,
+  "actions": [
+    {
+      "actionTypeId": "vhdx-prepare",
+      "occurrence": "sql",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-prepare",
+      "label": "Prepare guest image"
+    },
+    {
+      "actionTypeId": "vhdx-transfer",
+      "occurrence": "sql",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-transfer",
+      "label": "Download guest image"
+    },
+    {
+      "actionTypeId": "vhdx-prepare",
+      "occurrence": "ubuntu-01",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-prepare",
+      "label": "Prepare guest image"
+    },
+    {
+      "actionTypeId": "vhdx-transfer",
+      "occurrence": "ubuntu-01",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-transfer",
+      "label": "Download guest image"
+    },
+    {
+      "actionTypeId": "vhdx-prepare",
+      "occurrence": "ubuntu-02",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-prepare",
+      "label": "Prepare guest image"
+    },
+    {
+      "actionTypeId": "vhdx-transfer",
+      "occurrence": "ubuntu-02",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-transfer",
+      "label": "Download guest image"
+    },
+    {
+      "actionTypeId": "vhdx-prepare",
+      "occurrence": "win2k22",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-prepare",
+      "label": "Prepare guest image"
+    },
+    {
+      "actionTypeId": "vhdx-transfer",
+      "occurrence": "win2k22",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-transfer",
+      "label": "Download guest image"
+    },
+    {
+      "actionTypeId": "vhdx-prepare",
+      "occurrence": "win2k25",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-prepare",
+      "label": "Prepare guest image"
+    },
+    {
+      "actionTypeId": "vhdx-transfer",
+      "occurrence": "win2k25",
+      "targetId": "arcbox-client",
+      "status": "unknown",
+      "collection": "not_retrieved",
+      "overlap": "not_verified",
+      "stepId": "vhdx-transfer",
+      "label": "Download guest image"
+    }
+  ],
+  "series": [
+    {
+      "schemaVersion": 1,
+      "source": "host-windows",
+      "targetId": "arcbox-client",
+      "networkScope": "selected-ipv4-default-route-adapter",
+      "nominalCadenceSeconds": 5,
+      "startUtc": "2026-12-04T16:19:35.097355Z",
+      "endUtc": "2026-12-04T16:33:44.871183Z",
+      "units": {
+        "cpuPct": "%",
+        "hypervPct": "%",
+        "availableMiB": "MiB",
+        "committedBytes": "B",
+        "physicalRamBytes": "B",
+        "pageReadsPerSec": "ops/s",
+        "pagesInPerSec": "pages/s",
+        "pageFilePct": "%",
+        "fReadsPerSec": "ops/s",
+        "fWritesPerSec": "ops/s",
+        "fReadBytesPerSec": "B/s",
+        "fWriteBytesPerSec": "B/s",
+        "fReadMs": "ms",
+        "fWriteMs": "ms",
+        "netRxBytesPerSec": "B/s",
+        "netTxBytesPerSec": "B/s",
+        "ramUsedPct": "%",
+        "ramUsedBytes": "B",
+        "fIops": "ops/s"
+      },
+      "points": []
+    }
+  ],
+  "coverage": {
+    "host-samples": {
+      "collection": "not_retrieved",
+      "rendered": "not_verified"
+    },
+    "admin-journal": {
+      "collection": "projected",
+      "rendered": "not_verified",
+      "rowsInWindow": 3
+    },
+    "arm-cse": {
+      "collection": "projected",
+      "rendered": "not_verified",
+      "armObserved": true,
+      "cseCompletionObserved": false
+    },
+    "task-system": {
+      "collection": "not_retrieved",
+      "rendered": "not_verified"
+    },
+    "arc-guests": {
+      "collection": "not_retrieved",
+      "rendered": "not_verified"
+    },
+    "azure-monitor": {
+      "collection": "not_retrieved",
+      "rendered": "not_verified"
+    },
+    "azcopy-diagnostics": {
+      "collection": "not_retrieved",
+      "rendered": "not_verified"
+    },
+    "student-services": {
+      "collection": "not_retrieved",
+      "rendered": "not_verified"
+    }
+  },
+  "launch": {
+    "requested": {
+      "region": "swedencentral",
+      "resourceGroup": "rg-arcbox-itpro-r0015",
+      "hostVm": "ArcBox-Client",
+      "flavor": "ITPro",
+      "mode": "Incremental",
+      "vmSku": "Standard_E8s_v5",
+      "options": {
+        "deployBastion": false,
+        "deferClientBootstrap": false,
+        "deployWorkshopPolicies": false,
+        "performance": true
+      }
+    },
+    "effective": null,
+    "portalUrl": null,
+    "submission": {
+      "state": "bound",
+      "label": "Submit deployment",
+      "issuedUtc": "2026-12-04T16:19:35.097355Z",
+      "armTimestampUtc": "2026-12-04T16:19:38.111867Z",
+      "basis": "client-issued-correlated-arm-submission"
+    },
+    "readiness": {
+      "arm": {
+        "state": "succeeded",
+        "observedUtc": "2026-12-04T16:29:38.073222Z",
+        "source": "bound-arm-observation",
+        "freshness": "recent"
+      },
+      "technicalProvisioning": {
+        "state": "failed",
+        "observedUtc": "2026-12-04T16:33:44.871183Z",
+        "source": "technical-receipt",
+        "freshness": "recent"
+      },
+      "studentAcceptance": {
+        "state": "not_verified",
+        "label": "Test student access",
+        "checks": [
+          {
+            "stageId": "student-rdp",
+            "label": "Test RDP sign-in",
+            "state": "not_verified"
+          },
+          {
+            "stageId": "student-windows",
+            "label": "Test Windows tools",
+            "state": "not_verified"
+          },
+          {
+            "stageId": "student-ubuntu",
+            "label": "Test Ubuntu access",
+            "state": "not_verified"
+          },
+          {
+            "stageId": "student-sql",
+            "label": "Run SSMS query",
+            "state": "not_verified"
+          }
+        ]
+      },
+      "labReady": {
+        "state": "not_verified"
+      }
+    },
+    "targets": {
+      "arcbox-client": {
+        "os": null
+      },
+      "arcbox-proxy": {
+        "os": null
+      },
+      "arcbox-sql": {
+        "os": null
+      },
+      "arcbox-ubuntu-01": {
+        "os": null
+      },
+      "arcbox-ubuntu-02": {
+        "os": null
+      },
+      "arcbox-win2k22": {
+        "os": null
+      },
+      "arcbox-win2k25": {
+        "os": null
+      }
+    }
+  },
+  "milestones": [
+    {
+      "stageId": "arm-submit",
+      "label": "Submit deployment",
+      "state": "bound",
+      "atUtc": "2026-12-04T16:19:35.097355Z",
+      "source": "client-claim-and-arm-receipt",
+      "elapsedSeconds": 0.0,
+      "targetId": null
+    },
+    {
+      "stageId": "reboot",
+      "label": "Restart ArcBox client",
+      "state": "requested",
+      "atUtc": "2026-12-04T16:28:49.878082Z",
+      "source": "admin-journal",
+      "elapsedSeconds": 554.780727,
+      "targetId": "arcbox-client",
+      "bootId": "boot-20261204162102.500000",
+      "proofRef": "14a47701860b4b928a3498cfe16bc298"
+    },
+    {
+      "stageId": "arm-observation",
+      "label": "Check deployment state",
+      "state": "succeeded",
+      "atUtc": "2026-12-04T16:29:38.073222Z",
+      "source": "bound-arm-observation",
+      "elapsedSeconds": 602.975867,
+      "targetId": null,
+      "freshness": "recent"
+    },
+    {
+      "stageId": "features",
+      "label": "Prepare Windows features",
+      "state": "failed",
+      "atUtc": "2026-12-04T16:31:47.539334Z",
+      "source": "admin-journal",
+      "elapsedSeconds": 732.441979,
+      "targetId": "arcbox-client",
+      "bootId": "boot-20261204163100.500000",
+      "proofRef": "0165c6a771e442058f3175b895c9f30d"
+    },
+    {
+      "stageId": "post-reboot",
+      "label": "Resume after reboot",
+      "state": "failed",
+      "atUtc": "2026-12-04T16:31:47.584272Z",
+      "source": "admin-journal",
+      "elapsedSeconds": 732.486917,
+      "targetId": "arcbox-client",
+      "bootId": "boot-20261204163100.500000",
+      "proofRef": "120f8f41911f46618a336207adea39ad"
+    }
+  ],
+  "startBasis": "bound-client-dispatch"
+}
