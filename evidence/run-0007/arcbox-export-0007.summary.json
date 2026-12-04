@@ -1,0 +1,44 @@
+{
+  "run": "0007",
+  "schemaVersion": "1.0",
+  "ref": "b0fa9dc4a508ee730b552489bca54cd564e7051a",
+  "status": "waiting",
+  "phase": "recette-eleve-attente-fermeture-jit",
+  "lastEvidenceUtc": "2026-11-25T10:18:51.3138479Z",
+  "checks": [
+    {
+      "id": "arm",
+      "status": "succeeded"
+    },
+    {
+      "id": "bootstrap",
+      "status": "succeeded"
+    },
+    {
+      "id": "automatic",
+      "status": "succeeded"
+    },
+    {
+      "id": "guests",
+      "status": "succeeded"
+    },
+    {
+      "id": "arc",
+      "status": "partial"
+    },
+    {
+      "id": "student",
+      "status": "succeeded"
+    },
+    {
+      "id": "closure",
+      "status": "pending"
+    },
+    {
+      "id": "recovery",
+      "status": "not_reached"
+    }
+  ],
+  "studentOutcome": "RDP and SSMS observed; subsequent power-cycle recipe not attested",
+  "limitation": "Summary of a private Dashboard export, not an import file or a copy of the original."
+}

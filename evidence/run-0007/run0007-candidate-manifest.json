@@ -1,0 +1,151 @@
+{
+  "run": "0007",
+  "release": "b0fa9dc4a508ee730b552489bca54cd564e7051a",
+  "source": [
+    {
+      "path": "LICENSE",
+      "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+      "bytes": 1141
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/AdventureWorksLT2019.bak",
+      "sha256": "3939ae42c8d576cbffc8097b1ac64ae259103d26ede949f4f53beaac1f022969",
+      "bytes": 8483328
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcBox.Host.ps1",
+      "sha256": "0d6d3a06999dd031ed08fb38a8009accd4dbeb0b38c3dc2fe5ab05e30442911a",
+      "bytes": 83303
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcBox.Linux.ps1",
+      "sha256": "88148f8bc9f520fe89b96df8f11492fbdaf8ad48ea64e9640ad3c526dcc726e0",
+      "bytes": 9655
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcBox.LinuxSeed.sh",
+      "sha256": "cddfc5e8ef619910179fe14b3ef5b4e91af2b7aff4f3f5c58fd2967904617ee2",
+      "bytes": 4070
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcBox.Machine.ps1",
+      "sha256": "1ac6256add47944cfaccba6da23e1e3b632b1aa90b64f53f3ccadaf96c2bf946",
+      "bytes": 14322
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcBox.Modules.lock.json",
+      "sha256": "64237ff6e31edcb131456811f4709b9ac26a414c8cacd8b90ec5cb387aacd7dd",
+      "bytes": 45155
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcBox.Modules.ps1",
+      "sha256": "02d5653bb892fe5bd32366b0e858f90bdccd0e24f47cb72f047a86741ebecd0e",
+      "bytes": 30719
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ArcServersLogonScript.ps1",
+      "sha256": "4f52a8e52a27f521d6feb6ff58e489dd176e3eccd24b767e69d6c0fd745707cf",
+      "bytes": 25220
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/Bootstrap.ps1",
+      "sha256": "570c21cf7857b4397f819f74f7e36d17c2bb72a85f47f7dbb1b99a638e75997b",
+      "bytes": 23234
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/InstallArcSQLExtensionAtScale.ps1",
+      "sha256": "a69e570ea0295f59b4b3603781be51dd461388f40a915866201145f2e6a51e9e",
+      "bytes": 2517
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/LogInstructions.txt",
+      "sha256": "4d1b47d7e500005dca7073a34443290485c08b23ea80f7a8bc4defe751d0ff3a",
+      "bytes": 291
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/Measure-ArcBoxHost.ps1",
+      "sha256": "876e405b4189b0f7c1f9a0af7983b92ca7357f6282ededb24ffbba0f40022303",
+      "bytes": 5869
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/MonitorWorkbookLogonScript.ps1",
+      "sha256": "83961f4e8439ff57585e0cc66b3f25d359a5358a6d9803994e8b7b400ab61615",
+      "bytes": 3331
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/PSProfile.ps1",
+      "sha256": "38ed2177d3ee048ee18aea0244f8764bbb5994b52db21ee26398e5e4709c0331",
+      "bytes": 1108
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/WinGet.ps1",
+      "sha256": "ef22e54c4574f1028574b5f34777750dda227bc906a12c8d82644904616a4c6a",
+      "bytes": 8177
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/ct.txt",
+      "sha256": "3fc97c1eb8289a4a4acce164e8a7e94bc9ae21edf89bfcef2ff446949f069be1",
+      "bytes": 20
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/dsc/common.dsc.yml",
+      "sha256": "4bec8771ed723cde4b0b77ec99a28f77de4b3d94d1499e8321e655762b0daf71",
+      "bytes": 2158
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/dsc/itpro.dsc.yml",
+      "sha256": "4485dc41d1aa4002592222dafb494e8467450b34b61ef10dbf1a0eeda2bb0c9f",
+      "bytes": 1214
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/dsc/virtual_machines_itpro.dsc.yml",
+      "sha256": "9f344faf74147548058ab3c64bd92a27281b45fb81275cf6107cc4a9c27fa936",
+      "bytes": 3073
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/installArcAgent.ps1",
+      "sha256": "c60b02b8c68c676cc30acb5f83f2f8fae051a7c3dbcb85b99ca87bb4fe81ca04",
+      "bytes": 3459
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/installArcAgentUbuntu.sh",
+      "sha256": "f940b99370ff3b72ec60a2643e6d1cc287593e66df908856b6f75f2417e538af",
+      "bytes": 2154
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/mgmtMonitorWorkbook.parameters.json",
+      "sha256": "68adf28f16812e4c58c3eff4ec81092e655b7b57dfb28c0c327d332d0e6df89c",
+      "bytes": 260
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/mgmtMonitorWorkbookITPro.json",
+      "sha256": "b2b595710eda6432de920abb06091a8c60397e0ff3763ad132b4c20154eddf65",
+      "bytes": 167234
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/monitoring/arc-inventory-workbook.json",
+      "sha256": "8bd1c23729156113de3344ebbc2e8c37889c0f97ba22f7bbfe5b99509aa37eb6",
+      "bytes": 34472
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/monitoring/arc-osperformance-workbook.json",
+      "sha256": "f75fa66ddfccecfb26cbbe23e9742995e79e4236ed2d9823c5485c04811b8979",
+      "bytes": 40897
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/squid.conf",
+      "sha256": "08460cc24d3c647138177268b4dfe2b6afa8b699c88406cef82efd144e970d26",
+      "bytes": 715
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/testDefenderForServers.cmd",
+      "sha256": "40c68e2f4e38e3b78109f68a737b7476da788860649fcddf2827959231596ae4",
+      "bytes": 268
+    },
+    {
+      "path": "azure_arc_servers_jumpstart/artifacts/whitelist.txt",
+      "sha256": "82e5c14d691cc90e6e82367ab1d2382f3e1ab806ebcf3d62f756cef56769d35b",
+      "bytes": 188
+    }
+  ]
+}

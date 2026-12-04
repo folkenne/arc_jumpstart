@@ -1,0 +1,38 @@
+{
+  "run": "0007",
+  "deployment": "arcbox-itpro-r0007-v4",
+  "release": "b0fa9dc4a508ee730b552489bca54cd564e7051a",
+  "hashAlgorithm": "SHA-256",
+  "files": [
+    {
+      "name": "arcbox-export-0007.summary.json",
+      "bytes": 986,
+      "sha256": "ceb455ec43ca5062ce41870687b67b0a7aff4887e41da57e6596a2b1be184a89"
+    },
+    {
+      "name": "run0007-candidate-manifest.json",
+      "bytes": 5848,
+      "sha256": "db526c2125f94dcdbaf0db56d33c8fcd5608fa0736db046fa353727582f70598"
+    },
+    {
+      "name": "run0007-deploy-intent.json",
+      "bytes": 355,
+      "sha256": "67ef07f50c29208fae674a32d52f0268ca7d4c2bf223f1c898bfbbddcb3fbae4"
+    },
+    {
+      "name": "run0007-deploy-terminal.json",
+      "bytes": 230,
+      "sha256": "e767c0f004ebef6e0037e1beb4ef0c6b7b087e67e9f0caf4e52c1eafeda3f2f6"
+    },
+    {
+      "name": "run0007-operator-final-signout.json",
+      "bytes": 160,
+      "sha256": "8ebdaecc9c948950d9437738b59d2b8a3e24902ba699291649beb026d0465710"
+    },
+    {
+      "name": "run0007-rdp-final-rule-readback.json",
+      "bytes": 120,
+      "sha256": "2354f829f0007b28c91a6f8d9b0b9624e181f3c6eb6a0e4cfdb4d945383ddbd9"
+    }
+  ]
+}

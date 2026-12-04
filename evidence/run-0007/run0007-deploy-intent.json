@@ -1,0 +1,9 @@
+{
+  "invokedUtc": "2026-11-25T05:42:35.5685147Z",
+  "commit": "b0fa9dc4a508ee730b552489bca54cd564e7051a",
+  "tree": "8ba91fbff95662e7860916974bd36604750828b5",
+  "deploymentName": "arcbox-itpro-r0007-v4",
+  "templateSha256": "b413de7025d1a87db2ca7974fa8abdd6a1f30c8c157ad5fc236178d8c1a27b37",
+  "mode": "Incremental",
+  "inlineBootstrap": true
+}

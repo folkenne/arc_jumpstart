@@ -1,0 +1,8 @@
+{
+  "run": "0007",
+  "observedUtc": "2026-11-25T10:18:51.3138479Z",
+  "signoutUtc": [
+    "2026-11-25T10:16:53.5583330Z"
+  ],
+  "noSqlSessions": true
+}
