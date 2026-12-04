@@ -47,11 +47,34 @@ try {
         Stop-ArcBoxHostStep task-dispatch 'The registered SYSTEM startup task does not match the reviewed worker.'
     }
     $prepared = (Get-Content -LiteralPath (Join-Path $work 'PreparedOnBoot.txt') -Raw).Trim()
+    Assert-ArcBoxPostReboot -PreparedOnBoot $prepared -CurrentBoot $boot -HyperVRunning $true
+    try {
+        $hyperVStep = Get-ArcBoxHyperVStep -Work $work -Boot $boot -Resume $true
+        if ($hyperVStep -eq 'install') {
+            Install-ArcBoxHyperV -Work $work -Boot $boot
+            Write-ArcBoxHostEvent features ok
+        }
+    } catch {
+        Write-ArcBoxHostEvent features failed (Get-ArcBoxHostFailureCode $_ 'windows-features') -Failure $_
+        throw
+    }
+    if ($hyperVStep -eq 'install') {
+        try {
+            Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxHyperVReboot' {
+                Register-ArcBoxClientReboot -TaskName 'ArcBoxHyperVReboot'
+            }
+        } catch {
+            Write-ArcBoxHostEvent reboot failed (Get-ArcBoxHostFailureCode $_ 'task-register') -Failure $_
+            throw
+        }
+        Write-ArcBoxHostEvent reboot requested
+        return
+    }
     # Startup can precede vmms; wait only for service readiness, not for a desktop.
     (Get-Service -Name vmms).WaitForStatus('Running', (New-TimeSpan -Minutes 3))
     Assert-ArcBoxPostReboot -PreparedOnBoot $prepared -CurrentBoot $boot -HyperVRunning $true
     Write-ArcBoxHostEvent reboot ok
-    Write-ArcBoxWindowsInventory DHCP,'Hyper-V',Containers,VirtualMachinePlatform,OpenSSH -AfterReboot
+    Write-ArcBoxWindowsInventory DHCP,'Hyper-V',OpenSSH -AfterReboot
     $inputFile = Get-Content -LiteralPath (Join-Path $work 'Inputs.json') -Raw | ConvertFrom-Json
     $pins = Get-ArcBoxScriptPins -TemplateBaseUrl $artifactBase
     $sqlHelper = Join-Path $work 'testDefenderForSQL.ps1'

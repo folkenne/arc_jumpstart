@@ -366,22 +366,6 @@ if ($serverManagerTask) {
     }
 }
 
-Write-Header "Installing Hyper-V"
-Write-ArcBoxHostEvent features start
-Write-ArcBoxJournal features INFO 'Windows Containers: not applicable on the ITPro Windows Server 2025 Datacenter Azure Edition host.'
-Invoke-ArcBoxOperation features 'Enable Windows optional feature' 'VirtualMachinePlatform' {
-    $result = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart
-    Write-ArcBoxWindowsInventory VirtualMachinePlatform -RestartHint $result.RestartNeeded
-}
-Invoke-ArcBoxOperation features 'Install Windows feature' 'Hyper-V' {
-    $result = Install-WindowsFeature -Name Hyper-V -IncludeAllSubFeature -IncludeManagementTools
-    if (-not $result.Success) {
-        throw 'Hyper-V feature installation failed.'
-    }
-    Write-ArcBoxWindowsInventory 'Hyper-V' -RestartHint $result.RestartNeeded
-}
-Write-ArcBoxHostEvent features ok
-
 $stage = 'tasks'
 $fallback = 'task-register'
 Write-ArcBoxHostEvent tasks start
@@ -466,22 +450,32 @@ Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presen
 Write-ArcBoxJournal tasks INFO 'Student presentation task registered. It has not run; it waits for student sign-in and is not part of unattended readiness.'
 Write-ArcBoxHostEvent tasks ok
 
+$stage = 'features'
+$fallback = 'windows-features'
+Write-Header "Preparing Hyper-V"
+Write-ArcBoxHostEvent features start
+Write-ArcBoxJournal features INFO 'Windows Containers: not applicable on the ITPro Windows Server 2025 Datacenter Azure Edition host.'
+Write-ArcBoxJournal features INFO 'VirtualMachinePlatform is not required for this ITPro lab and was not requested.'
+if ((Get-ArcBoxHyperVStep -Work $work -Boot $clientBoot -Resume $false) -eq 'install') {
+    Install-ArcBoxHyperV -Work $work -Boot $clientBoot
+    Write-ArcBoxHostEvent features ok
+}
+
 $stage = 'reboot'
 $fallback = 'task-register'
 # A separate one-shot task gives CSE time to return; the startup worker independently checks the subsequent boot.
-$rebootAt = (Get-Date).AddMinutes(2)
-$reboot = New-ScheduledTaskTrigger -Once -At $rebootAt
-$reboot.EndBoundary = $rebootAt.AddMinutes(5).ToString('s')
-$rebootSettings = New-ScheduledTaskSettingsSet -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 1)
-$rebootAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\shutdown.exe" -Argument '/r /t 0'
 Invoke-ArcBoxOperation reboot 'Save prepared boot checkpoint' 'PreparedOnBoot.txt' {
     Set-Content -LiteralPath $bootMarker -Value $clientBoot -Encoding ASCII
 }
 Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxClientReboot' {
-    Register-ScheduledTask -TaskName 'ArcBoxClientReboot' -TaskPath '\' -User SYSTEM -RunLevel Highest -Trigger $reboot -Action $rebootAction -Settings $rebootSettings -Force | Out-Null
+    Register-ArcBoxClientReboot -TaskName 'ArcBoxClientReboot'
 }
 Write-ArcBoxHostEvent reboot requested
-Write-ArcBoxHostEvent bootstrap ok
+if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
+    Write-ArcBoxJournal bootstrap INFO 'Bootstrap staged the SYSTEM continuation; Hyper-V installation and lab readiness are not yet verified.' -Durable
+} else {
+    Write-ArcBoxHostEvent bootstrap ok
+}
 } catch {
     $reason = Get-ArcBoxHostFailureCode $_ $fallback
     if (-not $profileLoadFailed) {

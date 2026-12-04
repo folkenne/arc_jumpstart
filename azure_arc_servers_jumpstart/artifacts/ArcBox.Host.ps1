@@ -1776,6 +1776,104 @@ function Get-ArcBoxBootTime {
     (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().ToString('o')
 }
 
+function Get-ArcBoxHyperVServicing {
+    $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+    $wu = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update'
+    $session = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
+    [ordered]@{
+        cbsReboot = Test-Path -LiteralPath "$cbs\RebootPending" -ErrorAction Stop
+        cbsPackages = Test-Path -LiteralPath "$cbs\PackagesPending" -ErrorAction Stop
+        wuReboot = Test-Path -LiteralPath "$wu\RebootRequired" -ErrorAction Stop
+        pendingFileRenames = @($session.PendingFileRenameOperations | Where-Object { $_ }).Count -gt 0
+        winsxsPendingXml = Test-Path -LiteralPath "$env:SystemRoot\WinSxS\pending.xml" -ErrorAction Stop
+    }
+}
+
+function Get-ArcBoxHyperVStep {
+    param([string]$Work, [string]$Boot, [bool]$Resume)
+    $pending = Join-Path $Work 'hyperv-servicing.json'
+    $started = Join-Path $Work 'hyperv-install.started'
+    $done = Join-Path $Work 'hyperv-install.ok'
+    if (Test-Path -LiteralPath $done) {
+        if (!$Resume) { throw 'Hyper-V already has an installation receipt. Do not start it again.' }
+        $installBoot = [datetimeoffset]::Parse([IO.File]::ReadAllText($done))
+        if ([datetimeoffset]::Parse($Boot) -le $installBoot) {
+            throw 'Hyper-V installation is recorded, but a subsequent boot is not verified.'
+        }
+        Write-ArcBoxJournal features INFO 'Servicing state after the Hyper-V installation reboot.' `
+            -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot;servicing=(Get-ArcBoxHyperVServicing)} -DetailedOnly -Durable
+        return 'continue'
+    }
+    if (Test-Path -LiteralPath $started) { throw 'Hyper-V installation was interrupted or failed. Do not reinstall automatically.' }
+    if ($Resume) {
+        $intent = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
+        if ([datetimeoffset]$Boot -le [datetimeoffset]$intent.boot -or
+            [datetimeoffset]::UtcNow -ge [datetimeoffset]$intent.untilUtc) {
+            throw 'The bounded SYSTEM servicing resume requires a new boot before its deadline.'
+        }
+    } elseif (Test-Path -LiteralPath $pending) {
+        throw 'A servicing reboot was already requested. Do not request it again.'
+    }
+
+    $servicing = Get-ArcBoxHyperVServicing
+    $wmi = @()
+    try {
+        $wmi = @(Get-CimInstance Win32_Processor -ErrorAction Stop |
+            Select-Object VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions)
+    } catch { Write-Verbose 'WMI virtualization data was unavailable.' }
+    $when = if ($Resume) { 'after servicing reboot' } else { 'before Hyper-V installation' }
+    Write-ArcBoxJournal features INFO "Servicing state $when. WMI flags are diagnostic only." `
+        -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot; servicing=$servicing; wmi=$wmi} -DetailedOnly -Durable
+    if ($servicing.Values -contains $true) {
+        if ($Resume) { throw 'Servicing still requires a restart after the one permitted pre-install reboot.' }
+        $intent = @{boot=$Boot;untilUtc=[datetimeoffset]::UtcNow.AddMinutes(30).ToString('o')}
+        Write-ArcBoxHyperVMarker $pending ($intent | ConvertTo-Json -Compress)
+        Write-ArcBoxJournal reboot INFO 'Hyper-V installation is deferred to SYSTEM after one servicing reboot.' -Durable
+        return 'servicing-reboot'
+    }
+    return 'install'
+}
+
+function Write-ArcBoxHyperVMarker([string]$Path, [string]$Value) {
+    $stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Value)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+}
+
+function Install-ArcBoxHyperV([string]$Work, [string]$Boot) {
+    Write-ArcBoxHyperVMarker (Join-Path $Work 'hyperv-install.started') $Boot
+    Invoke-ArcBoxOperation features 'Install Windows feature' 'Hyper-V' {
+        try {
+            $result = Install-WindowsFeature -Name Hyper-V -IncludeAllSubFeature -IncludeManagementTools -ErrorAction Stop
+            $result | Export-Clixml -LiteralPath (Join-Path $Work 'hyperv-native-result.clixml') -NoClobber
+            Write-ArcBoxJournal features INFO 'Hyper-V native installation result observed.' -DetailedOnly -Durable `
+                -Operation 'Observe Hyper-V installation result' -Detail @{
+                    success=$result.Success; exitCode=[string]$result.ExitCode; restartNeeded=[string]$result.RestartNeeded
+                }
+            if (!$result.Success) { throw "Hyper-V feature installation failed ($($result.ExitCode))." }
+            Write-ArcBoxWindowsInventory 'Hyper-V' -RestartHint $result.RestartNeeded
+            Write-ArcBoxHyperVMarker (Join-Path $Work 'hyperv-install.ok') $Boot
+        } catch {
+            # The complete native error stays under the protected attempt directory.
+            $_ | Export-Clixml -LiteralPath (Join-Path $Work 'hyperv-native-error.clixml') -NoClobber
+            throw
+        }
+    }
+}
+
+function Register-ArcBoxClientReboot([ValidateSet('ArcBoxClientReboot','ArcBoxHyperVReboot')][string]$TaskName) {
+    $at = (Get-Date).AddMinutes(2)
+    $trigger = New-ScheduledTaskTrigger -Once -At $at
+    $trigger.EndBoundary = $at.AddMinutes(5).ToString('s')
+    $settings = New-ScheduledTaskSettingsSet -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 1)
+    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\shutdown.exe" -Argument '/r /t 0'
+    Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -User SYSTEM -RunLevel Highest -Trigger $trigger `
+        -Action $action -Settings $settings -ErrorAction Stop | Out-Null
+}
+
 function Assert-ArcBoxPostReboot {
     param([string]$PreparedOnBoot, [string]$CurrentBoot, [bool]$HyperVRunning)
     if (-not $PreparedOnBoot -or -not $CurrentBoot -or
