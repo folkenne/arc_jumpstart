@@ -1,0 +1,86 @@
+{
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "mode": "Minimal",
+  "before": {
+    "observedUtc": "2026-12-04T14:56:14.0463641Z",
+    "timeZone": "UTC",
+    "bootUtc": "2026-12-04T14:52:48.6876650Z",
+    "build": "26100",
+    "features": [
+      {
+        "name": "Hyper-V",
+        "installed": true,
+        "state": "Installed"
+      },
+      {
+        "name": "Hyper-V-PowerShell",
+        "installed": true,
+        "state": "Installed"
+      }
+    ],
+    "vmp": "Enabled",
+    "pending": {
+      "cbsReboot": false,
+      "cbsPackages": false,
+      "wuReboot": false,
+      "pendingFileRenames": false,
+      "winsxsPendingXml": false
+    },
+    "virtualization": {
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "vmMonitorExtensions": false,
+      "firmwareVirtualization": false,
+      "slat": false,
+      "hypervisorPresent": true
+    },
+    "vmms": "Running",
+    "activeProvisioningTasks": [],
+    "workerPrepared": false
+  },
+  "minimal": {
+    "afterProbeState": "Off",
+    "connectedSwitches": 0,
+    "vm": "ArcBox-HyperV-Diagnostic-0014",
+    "state": "Running",
+    "observedUtc": "2026-12-04T14:56:18.2806208Z",
+    "hasGuestOs": false
+  },
+  "events": [
+    {
+      "record": 12,
+      "message": "Initiating changes to turn on update Microsoft-Hyper-V of package Microsoft-Hyper-V-ServerEdition-Package. Client id: DISM Package Manager Provider.",
+      "channel": "Setup",
+      "id": 7,
+      "at": "2026-12-04T14:49:05.3273119Z"
+    },
+    {
+      "record": 13,
+      "message": "Initiating changes to turn on update RSAT-Hyper-V-Tools-Feature of package Microsoft-Hyper-V-ServerEdition-Package. Client id: DISM Package Manager Provider.",
+      "channel": "Setup",
+      "id": 7,
+      "at": "2026-12-04T14:49:05.3283344Z"
+    },
+    {
+      "record": 14,
+      "message": "Initiating changes to turn on update Microsoft-Hyper-V-Management-PowerShell of package Microsoft-Hyper-V-ServerEdition-Package. Client id: DISM Package Manager Provider.",
+      "channel": "Setup",
+      "id": 7,
+      "at": "2026-12-04T14:49:05.3288336Z"
+    },
+    {
+      "record": 15,
+      "message": "Initiating changes to turn on update Microsoft-Hyper-V-Management-Clients of package HyperV-UX-UI-Wrapper. Client id: DISM Package Manager Provider.",
+      "channel": "Setup",
+      "id": 7,
+      "at": "2026-12-04T14:49:05.3292167Z"
+    },
+    {
+      "record": 135,
+      "message": "Add request complete. Server Components added: Hyper-V;Hyper-V-PowerShell;Hyper-V-Tools;RSAT-Hyper-V-Tools;",
+      "channel": "Microsoft-Windows-ServerManager-DeploymentProvider/Operational",
+      "id": 204,
+      "at": "2026-12-04T14:50:44.8908384Z"
+    }
+  ],
+  "observedUtc": "2026-12-04T14:56:18.6687486Z"
+}

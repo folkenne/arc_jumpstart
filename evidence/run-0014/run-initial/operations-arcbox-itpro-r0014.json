@@ -1,0 +1,74 @@
+[
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "clientVmDeployment",
+    "state": "Failed",
+    "statusCode": "Conflict",
+    "errorCode": "DeploymentFailed",
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:47.836929+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "dataCollectionRules",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Read",
+    "utc": "2026-12-04T12:02:36.935457+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "monitoringResources",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:01:53.934561+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "dataCollectionRules",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:36.935457+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "mgmtArtifactsAndPolicyDeployment",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Read",
+    "utc": "2026-12-04T12:01:53.934561+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "stagingStorageAccountDeployment",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Read",
+    "utc": "2026-12-04T12:01:53.934561+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "mgmtArtifactsAndPolicyDeployment",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:01:53.934561+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Resources/deployments",
+    "resourceName": "stagingStorageAccountDeployment",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:01:53.934561+00:00"
+  }
+]

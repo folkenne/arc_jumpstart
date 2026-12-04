@@ -1,0 +1,43 @@
+{
+  "run": "0014",
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "section": "Diagnostic apres echec",
+  "initialManifestSha256": "126126506e988c8921730f6081e3b5583b5d40d7bfd6752153ef42382f2ef8c7",
+  "files": [
+    {
+      "name": "after-restart.json",
+      "bytes": 1055,
+      "sha256": "6d7c2e3541ff759da184e7d752462d86381646279cddd25ee7bd97f7bbe5006b"
+    },
+    {
+      "name": "before-restart.json",
+      "bytes": 1049,
+      "sha256": "ae69fa5bdc03a8cdad4c23094bf05d141add5489e508430c5540cb83fc2b09ff"
+    },
+    {
+      "name": "diagnostic-apres-echec-0014.json",
+      "bytes": 1547,
+      "sha256": "f0d8d1214fc75a3dc0b67b851ce50f4e08f45c10f8aa8030282aec9fba7963ee"
+    },
+    {
+      "name": "install.json",
+      "bytes": 2536,
+      "sha256": "40faccaa557e6110a560e14f47ca6b8c6cf0acc131b2848fac35b29170755fe1"
+    },
+    {
+      "name": "minimal.json",
+      "bytes": 2816,
+      "sha256": "58555528dcc86a914a454227a0b22a927272ecb3f9fd98efed5393b47f1e194e"
+    },
+    {
+      "name": "restart.json",
+      "bytes": 150,
+      "sha256": "f9c968d1e8c3fda87e472ef5c4c79c1ad1f08f634786e431031f5a86b8076b95"
+    },
+    {
+      "name": "role-restart.json",
+      "bytes": 262,
+      "sha256": "6927b250c6f3b4e93e9feecec9ff5ff2eef79e38bb4ec230529fd138bdc617d0"
+    }
+  ]
+}

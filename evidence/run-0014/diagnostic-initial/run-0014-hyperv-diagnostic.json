@@ -1,0 +1,226 @@
+{
+  "run": "0014",
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "group": "rg-arcbox-itpro-r0014",
+  "collectedUtc": "2026-12-04T12:43:58.7597342Z",
+  "timeZone": "UTC",
+  "context": {
+    "resourceHealthObservedUtc": "2026-12-04T12:29:45.3309335Z",
+    "image": "MicrosoftWindowsServer:WindowsServer:2025-Datacenter-Azure-Edition:26100.33812.261109",
+    "resourceHealth": "Available",
+    "securityType": "Standard",
+    "region": "swedencentral",
+    "sku": "Standard_E8s_v5"
+  },
+  "failure": {
+    "bootstrapSequence": 929,
+    "bootstrapLine": 377,
+    "bootstrapFile": "Bootstrap.ps1",
+    "packageFailureConfirmed": false,
+    "managedHresult": "0x80131500",
+    "stage": "features",
+    "state": "failed",
+    "nativeExitCode": null,
+    "operation": "Install-WindowsFeature Hyper-V",
+    "managedException": "System.Exception",
+    "nativeEvent": {
+      "record": 1195,
+      "message": "Add Windows feature failed with Error: A prerequisite check for the Hyper-V feature failed. 1. Hyper-V cannot be installed because virtualization support is not enabled in the BIOS.",
+      "channel": "Microsoft-Windows-ServerManager-MultiMachine/Operational",
+      "id": 9211,
+      "at": "2026-12-04T12:14:35.3539896Z"
+    },
+    "bootstrapUtc": "2026-12-04T12:14:35.4054176Z",
+    "cseStatus": "ProvisioningState/failed/1",
+    "packageEvaluated": "Microsoft-Hyper-V-ServerEdition-Package"
+  },
+  "rebootEvidence": {
+    "dism": [
+      {
+        "line": 3058,
+        "wall": "2026-12-04 12:13:26",
+        "localAsUtc": "2026-12-04T12:13:26.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:26, Info                  DISM   DISM Image Session: PID=5236 TID=6052 The image requries a reboot. - CDISMImageSession::put_ImageState"
+      },
+      {
+        "line": 3408,
+        "wall": "2026-12-04 12:13:54",
+        "localAsUtc": "2026-12-04T12:13:54.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:54, Info                  DISM   DISM Package Manager: PID=5612 TID=972 Feature Microsoft-Hyper-V with CBS state 4(CbsInstallStateStaged) being mapped to dism state 4(DISM_INSTALL_STATE_STAGED) - CDISMPackageFeature::LogInstallStateMapping"
+      },
+      {
+        "line": 3412,
+        "wall": "2026-12-04 12:13:54",
+        "localAsUtc": "2026-12-04T12:13:54.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:54, Info                  DISM   DISM Package Manager: PID=5612 TID=972 Feature Microsoft-Hyper-V-Management-PowerShell with CBS state 4(CbsInstallStateStaged) being mapped to dism state 4(DISM_INSTALL_STATE_STAGED) - CDISMPackageFeature::LogInstallStateMapping"
+      },
+      {
+        "line": 3568,
+        "wall": "2026-12-04 12:14:22",
+        "localAsUtc": "2026-12-04T12:14:22.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:14:22, Info                  DISM   DISM Package Manager: PID=5612 TID=972 Feature VirtualMachinePlatform with CBS state 7(CbsInstallStateInstalled) being mapped to dism state 7(DISM_INSTALL_STATE_INSTALLED) - CDISMPackageFeature::LogInstallStateMapping"
+      }
+    ],
+    "serverManager": [
+      {
+        "record": 58,
+        "message": "Server components require the DisplayName property. Container Update: Containers-HNS",
+        "level": 3,
+        "id": 1285,
+        "at": "2026-12-04T12:14:24.5031174Z"
+      },
+      {
+        "record": 61,
+        "message": "Server components require the DisplayName property. Container Update: Containers-SDN",
+        "level": 3,
+        "id": 1285,
+        "at": "2026-12-04T12:14:24.5031275Z"
+      },
+      {
+        "record": 64,
+        "message": "Component cache loaded from Dism. Count: 263",
+        "level": 4,
+        "id": 1301,
+        "at": "2026-12-04T12:14:24.5543932Z"
+      },
+      {
+        "record": 66,
+        "message": "Completed processing the GetServerComponent request.  Restart required: true",
+        "level": 4,
+        "id": 112,
+        "at": "2026-12-04T12:14:32.6355463Z"
+      }
+    ],
+    "setup": [
+      {
+        "record": 9,
+        "provider": "Microsoft-Windows-Servicing",
+        "message": "Initiating changes to turn on update VirtualMachinePlatform of package Microsoft-Windows-HyperV-OptionalFeature-VirtualMachinePlatform-Disabled. Client id: DISM Package Manager Provider.",
+        "id": 7,
+        "at": "2026-12-04T12:13:01.9423808Z"
+      },
+      {
+        "record": 10,
+        "provider": "Microsoft-Windows-Servicing",
+        "message": "A reboot is necessary before the selectable update VirtualMachinePlatform of package Microsoft-Windows-HyperV-OptionalFeature-VirtualMachinePlatform-Disabled can be turned on.",
+        "id": 13,
+        "at": "2026-12-04T12:13:26.5512067Z"
+      }
+    ],
+    "cbs": [
+      {
+        "line": 39269,
+        "wall": "2026-12-04 12:13:21",
+        "localAsUtc": "2026-12-04T12:13:21.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:21, Info                  CBS    TI: CBS has signaled that a reboot is required."
+      },
+      {
+        "line": 39298,
+        "wall": "2026-12-04 12:13:21",
+        "localAsUtc": "2026-12-04T12:13:21.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:21, Info                  CBS    TI: CBS has queried the current reboot required state: 1"
+      },
+      {
+        "line": 39299,
+        "wall": "2026-12-04 12:13:21",
+        "localAsUtc": "2026-12-04T12:13:21.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:21, Info                  CBS    Reporting selectable update change for package: Microsoft-Windows-HyperV-OptionalFeature-VirtualMachinePlatform-Disabled-Package~31bf3856ad364e35~amd64~~10.0.26100.33650, update: VirtualMachinePlatform, start: Staged, applicable: Installed, target: Installed, client id: DISM Package Manager Provider, initiated offline:"
+      },
+      {
+        "line": 39328,
+        "wall": "2026-12-04 12:13:26",
+        "localAsUtc": "2026-12-04T12:13:26.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:26, Info                  CBS    Session: 31294440_3469811075 finalized. Reboot required: yes [HRESULT = 0x00000000 - S_OK]"
+      },
+      {
+        "line": 39411,
+        "wall": "2026-12-04 12:13:54",
+        "localAsUtc": "2026-12-04T12:13:54.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:54, Info                  CBS    Appl: DetectUpdate, Package: Microsoft-Hyper-V-ServerEdition-Package~31bf3856ad364e35~amd64~~10.0.26100.33650, Remote Parent: ServerManager-Core-RSAT-Role-Tools, Intended State: Installed"
+      },
+      {
+        "line": 39412,
+        "wall": "2026-12-04 12:13:54",
+        "localAsUtc": "2026-12-04T12:13:54.0000000Z",
+        "level": "context",
+        "relevant": true,
+        "text": "2026-12-04 12:13:54, Info                  CBS    Appl: Package: Microsoft-Hyper-V-ServerEdition-Package~31bf3856ad364e35~amd64~~10.0.26100.33650, Update: RSAT-Hyper-V-Tools-Feature, Applicable: Applicable, Disposition: Installed"
+      }
+    ]
+  },
+  "stateAfterFailure": {
+    "observedUtc": "2026-12-04T12:31:59.1718680Z",
+    "os": {
+      "bootUtc": "2026-12-04T12:03:21.6239640Z",
+      "build": "26100"
+    },
+    "cpu": {
+      "Name": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "VMMonitorModeExtensions": true,
+      "VirtualizationFirmwareEnabled": false,
+      "SecondLevelAddressTranslationExtensions": true
+    },
+    "hypervisorPresent": true,
+    "pending": {
+      "cbsReboot": true,
+      "cbsPackages": true,
+      "wuReboot": false,
+      "pendingFileRenames": true,
+      "winsxsPendingXml": true
+    },
+    "features": [
+      {
+        "Name": "Hyper-V",
+        "InstallState": 0,
+        "Installed": false
+      },
+      {
+        "Name": "Hyper-V-PowerShell",
+        "InstallState": 0,
+        "Installed": false
+      }
+    ],
+    "vmp": "Enabled"
+  },
+  "bootstrapReceipt": [
+    "Bootstrap stage: features; decision: windows-features; error: System.Exception; line: 377. See the paired administrator log."
+  ],
+  "transcript": [
+    "1. Hyper-V cannot be installed because virtualization support is not enabled in the BIOS.\"",
+    ">> TerminatingError(Install-WindowsFeature): \"The running command stopped because the preference variable \"ErrorActionPreference\" or common parameter is set to Stop: A prerequisite check for the Hyper-V feature failed.",
+    "1. Hyper-V cannot be installed because virtualization support is not enabled in the BIOS.\"",
+    "PS>TerminatingError(Install-WindowsFeature): \"A prerequisite check for the Hyper-V feature failed.",
+    "1. Hyper-V cannot be installed because virtualization support is not enabled in the BIOS.\""
+  ],
+  "conclusion": "The Windows Hyper-V prerequisites check rejected virtualization support as not enabled. The reason for the unavailable capability on this Standard Azure VM is not established.",
+  "pendingReboot": "Present before Hyper-V after VirtualMachinePlatform; contribution to failure not demonstrated.",
+  "metadataWarnings": "Containers-HNS/Containers-SDN component metadata warnings; not established as causal.",
+  "missing": "No separate native Win32/CBS/DISM HRESULT or failing package is established for Hyper-V. Preserve the Server Manager error record and virtualization feature checks on the next test.",
+  "verdicts": {
+    "integrity": "succeeded",
+    "systemResume": "not_reached",
+    "hyperV": "failed",
+    "student": "not_tested",
+    "guests": "not_reached",
+    "virtualMachinePlatform": "succeeded_reboot_required"
+  },
+  "dashboardMessage": "Hyper-V prerequisite check failed: virtualization support is not enabled in the BIOS. A restart was already required; its contribution is not confirmed."
+}

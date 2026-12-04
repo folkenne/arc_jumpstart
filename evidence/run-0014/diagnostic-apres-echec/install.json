@@ -1,0 +1,97 @@
+{
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "mode": "Install",
+  "before": {
+    "observedUtc": "2026-12-04T14:48:46.7748746Z",
+    "timeZone": "UTC",
+    "bootUtc": "2026-12-04T14:44:38.8241120Z",
+    "build": "26100",
+    "features": [
+      {
+        "name": "Hyper-V",
+        "installed": false,
+        "state": "Available"
+      },
+      {
+        "name": "Hyper-V-PowerShell",
+        "installed": false,
+        "state": "Available"
+      }
+    ],
+    "vmp": "Enabled",
+    "pending": {
+      "cbsReboot": false,
+      "cbsPackages": false,
+      "wuReboot": false,
+      "pendingFileRenames": false,
+      "winsxsPendingXml": false
+    },
+    "virtualization": {
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "vmMonitorExtensions": false,
+      "firmwareVirtualization": false,
+      "slat": false,
+      "hypervisorPresent": true
+    },
+    "vmms": "Absent",
+    "activeProvisioningTasks": [],
+    "workerPrepared": false
+  },
+  "startedUtc": "2026-12-04T14:48:47.8771312Z",
+  "install": [
+    {
+      "restartNeeded": "Yes",
+      "exitCode": "SuccessRestartRequired",
+      "featureResult": [
+        "Hyper-V",
+        "Hyper-V Module for Windows PowerShell",
+        "Hyper-V GUI Management Tools",
+        "Hyper-V Management Tools"
+      ],
+      "success": true
+    },
+    {
+      "text": "You must restart this server to finish the installation process.",
+      "streamType": "WarningRecord"
+    }
+  ],
+  "finishedUtc": "2026-12-04T14:50:45.9414339Z",
+  "events": [],
+  "after": {
+    "observedUtc": "2026-12-04T14:50:48.3135106Z",
+    "timeZone": "UTC",
+    "bootUtc": "2026-12-04T14:44:38.8241120Z",
+    "build": "26100",
+    "features": [
+      {
+        "name": "Hyper-V",
+        "installed": true,
+        "state": "Installed"
+      },
+      {
+        "name": "Hyper-V-PowerShell",
+        "installed": true,
+        "state": "Installed"
+      }
+    ],
+    "vmp": "Enabled",
+    "pending": {
+      "cbsReboot": true,
+      "cbsPackages": true,
+      "wuReboot": false,
+      "pendingFileRenames": false,
+      "winsxsPendingXml": true
+    },
+    "virtualization": {
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "vmMonitorExtensions": false,
+      "firmwareVirtualization": false,
+      "slat": false,
+      "hypervisorPresent": true
+    },
+    "vmms": "Absent",
+    "activeProvisioningTasks": [],
+    "workerPrepared": false
+  },
+  "observedUtc": "2026-12-04T14:50:49.1528793Z"
+}

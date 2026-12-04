@@ -1,0 +1,36 @@
+{
+  "title": "Diagnostic apres echec",
+  "run": "0014",
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "scope": "Existing ArcBox-Client only",
+  "initialVerdict": {
+    "student": "not_tested",
+    "hyperV": "failed",
+    "preserved": true,
+    "arm": "failed",
+    "systemResume": "not_reached"
+  },
+  "assumptions": {
+    "bootstrapRerun": false,
+    "deallocated": false,
+    "newAzureVm": false,
+    "virtualMachinePlatformChanged": false
+  },
+  "diagnostic": {
+    "cleanBootUtc": "2026-12-04T14:44:38.8241120Z",
+    "minimal": {
+      "afterProbeState": "Off",
+      "connectedSwitches": 0,
+      "vm": "ArcBox-HyperV-Diagnostic-0014",
+      "state": "Running",
+      "observedUtc": "2026-12-04T14:56:18.2806208Z",
+      "hasGuestOs": false
+    },
+    "roleInstalledUtc": "2026-12-04T14:50:45.9414339Z",
+    "roleBootUtc": "2026-12-04T14:52:48.6876650Z",
+    "beforeBootUtc": "2026-12-04T12:03:21.6239640Z",
+    "vmms": "Running"
+  },
+  "conclusion": "Hyper-V nested virtualization works on this existing Azure VM after the pending servicing reboot. The reboot cleared pending flags before the isolated role install. This does not isolate a fresh-image ordering effect. WMI virtualization flags were false even after a nested VM ran.",
+  "proposedNextTest": "On a clean 0015 with the same SKU, pinned image and Standard security, install Hyper-V before VMP or omit VMP if unused. Record servicing preconditions and native role result, and verify vmms and a guest after the required reboot."
+}

@@ -1,0 +1,36 @@
+{
+  "run": "0014",
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "files": [
+    {
+      "name": "dashboard-0014-actual-arm.json",
+      "bytes": 10425,
+      "sha256": "decb5af7023c567e054c8d3652974de34ef486c4c9976cc17d6ff416c1c0bae0"
+    },
+    {
+      "name": "operations-arcbox-itpro-r0014.json",
+      "bytes": 2161,
+      "sha256": "18efd489db3f044abbe790a5aef0a8d70984c8f65faddfaf951d46ff25994271"
+    },
+    {
+      "name": "operations-clientVmDeployment.json",
+      "bytes": 2131,
+      "sha256": "dffa2abd269618d080776c6f64dc2024d5567c10a5009ccce973ad9a10e1cb1c"
+    },
+    {
+      "name": "operations-dataCollectionRules.json",
+      "bytes": 1072,
+      "sha256": "6514752d0d2e59a79ecf9005370e5489f84e8a08791341757fc10388ac454596"
+    },
+    {
+      "name": "operations-monitoringResources.json",
+      "bytes": 7288,
+      "sha256": "480317738c3cb23029d70dbdfd2252bf5e5f40d7fc9c17a53e114105e8a5e5d3"
+    },
+    {
+      "name": "run-0014-bilan-expurge.json",
+      "bytes": 5319,
+      "sha256": "9e42cdfcb934967b76435bc99ac1ea0b6cb6f41c5d970da6ca8e46249afb2081"
+    }
+  ]
+}

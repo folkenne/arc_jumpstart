@@ -1,0 +1,13 @@
+{
+  "observedUtc": "2026-12-04T15:08:29.2154840Z",
+  "group": "rg-arcbox-itpro-r0014",
+  "scopeMatches": true,
+  "terminal": "Failed",
+  "sha": "983ff870411f799518b43342580613df78af0d15",
+  "customInboundAllow": 0,
+  "outsideSubnets": 0,
+  "peerings": 0,
+  "locks": 0,
+  "arc": 0,
+  "resources": 44
+}

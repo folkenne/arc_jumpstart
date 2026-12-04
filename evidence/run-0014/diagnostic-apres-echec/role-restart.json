@@ -1,0 +1,7 @@
+{
+  "result": "azure_restart_returned_success",
+  "azureStartUtc": "2026-12-04T14:51:56.3142599+00:00",
+  "azureEndUtc": "2026-12-04T14:52:46.6728824+00:00",
+  "issuedUtc": "2026-12-04T14:51:53.1717837Z",
+  "observedUtc": "2026-12-04T14:53:08.7600655Z"
+}

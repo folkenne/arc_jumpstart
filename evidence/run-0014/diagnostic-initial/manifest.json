@@ -1,0 +1,17 @@
+{
+  "run": "0014",
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "previousManifestSha256": "126126506e988c8921730f6081e3b5583b5d40d7bfd6752153ef42382f2ef8c7",
+  "files": [
+    {
+      "name": "dashboard-0014-actual-hyperv-diagnostic.json",
+      "bytes": 10510,
+      "sha256": "dc156894572dbb8b7755317ee2b7461838f548a31f4363a4b0dbfb6657780f07"
+    },
+    {
+      "name": "run-0014-hyperv-diagnostic.json",
+      "bytes": 10196,
+      "sha256": "70789bf284c18df4da8f7e2d26ff41bff17da4ff06061375ee979adec9212af0"
+    }
+  ]
+}

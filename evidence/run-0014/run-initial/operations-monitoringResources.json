@@ -1,0 +1,245 @@
+[
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "Unexpected System Shutdown",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "LogicalDisk Avg. Disk sec per Write",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "LogicalDisk Free Space Percent",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.735257+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "LogicalDisk Avg. Disk sec per Read",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.984510+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "Memory Commited Bytes in use Percent",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "Memory Pages per Sec",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "Memory Available MBytes",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "Processor Time Percent",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "Heartbeat Missed",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "LogicalDisk Idle Time Percent",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/metricAlerts",
+    "resourceName": "LogicalDisk Current Queue Length",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.588045+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Portal/dashboards",
+    "resourceName": null,
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:42.949631+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "LogicalDisk Avg. Disk sec per Read",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/workbooks",
+    "resourceName": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "LogicalDisk Free Space Percent",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/actionGroups",
+    "resourceName": "ag-arc-servers",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "Memory Pages per Sec",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "LogicalDisk Idle Time Percent",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "Heartbeat Missed",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "Memory Available MBytes",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "Processor Time Percent",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "LogicalDisk Avg. Disk sec per Write",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "LogicalDisk Current Queue Length",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/scheduledQueryRules",
+    "resourceName": "Memory Commited Bytes in use Percent",
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/workbooks",
+    "resourceName": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Insights/workbooks",
+    "resourceName": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:40.072215+00:00"
+  },
+  {
+    "resourceType": null,
+    "resourceName": null,
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "EvaluateDeploymentOutput",
+    "utc": "2026-12-04T12:02:50.217458+00:00"
+  }
+]

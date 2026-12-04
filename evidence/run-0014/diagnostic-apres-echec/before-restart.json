@@ -1,0 +1,41 @@
+{
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "mode": "Snapshot",
+  "before": {
+    "observedUtc": "2026-12-04T14:42:37.9067764Z",
+    "timeZone": "UTC",
+    "bootUtc": "2026-12-04T12:03:21.6239640Z",
+    "build": "26100",
+    "features": [
+      {
+        "name": "Hyper-V",
+        "installed": false,
+        "state": "Available"
+      },
+      {
+        "name": "Hyper-V-PowerShell",
+        "installed": false,
+        "state": "Available"
+      }
+    ],
+    "vmp": "Enabled",
+    "pending": {
+      "cbsReboot": true,
+      "cbsPackages": true,
+      "wuReboot": false,
+      "pendingFileRenames": true,
+      "winsxsPendingXml": true
+    },
+    "virtualization": {
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "vmMonitorExtensions": true,
+      "firmwareVirtualization": false,
+      "slat": true,
+      "hypervisorPresent": true
+    },
+    "vmms": "Absent",
+    "activeProvisioningTasks": [],
+    "workerPrepared": false
+  },
+  "observedUtc": "2026-12-04T14:42:39.0356207Z"
+}

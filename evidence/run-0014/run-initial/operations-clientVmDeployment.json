@@ -1,0 +1,74 @@
+[
+  {
+    "resourceType": "Microsoft.Authorization/roleAssignments",
+    "resourceName": null,
+    "state": "Succeeded",
+    "statusCode": "Created",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:03:02.386555+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Compute/virtualMachines/extensions",
+    "resourceName": "ArcBox-Client/Bootstrap",
+    "state": "Failed",
+    "statusCode": "Conflict",
+    "errorCode": "VMExtensionProvisioningError",
+    "operation": "Create",
+    "utc": "2026-12-04T12:03:58.915449+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "resourceName": "ArcBox-Client",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Read",
+    "utc": "2026-12-04T12:03:02.386555+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "resourceName": "ArcBox-Client",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:03:02.386555+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Network/networkInterfaces",
+    "resourceName": "ArcBox-Client-NIC",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:52.635693+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Network/publicIPAddresses",
+    "resourceName": "ArcBox-Client-PIP",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Read",
+    "utc": "2026-12-04T12:02:58.101859+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Compute/disks",
+    "resourceName": "ArcBox-Client-VMsDisk",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:52.635693+00:00"
+  },
+  {
+    "resourceType": "Microsoft.Network/publicIPAddresses",
+    "resourceName": "ArcBox-Client-PIP",
+    "state": "Succeeded",
+    "statusCode": "OK",
+    "errorCode": null,
+    "operation": "Create",
+    "utc": "2026-12-04T12:02:52.635693+00:00"
+  }
+]

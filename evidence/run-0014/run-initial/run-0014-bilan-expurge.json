@@ -1,0 +1,158 @@
+{
+  "run": "0014",
+  "release": "983ff870411f799518b43342580613df78af0d15",
+  "group": "rg-arcbox-itpro-r0014",
+  "region": "swedencentral",
+  "sku": "Standard_E8s_v5",
+  "securityType": "Standard",
+  "provider": {
+    "httpStatus": 200,
+    "observedUtc": "2026-12-04T11:51:06.904614+00:00",
+    "result": "SucceededPartialCoverage",
+    "diagnostics": [
+      {
+        "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance.",
+        "target": "clientVmDeployment",
+        "code": "NestedDeploymentShortCircuited"
+      },
+      {
+        "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance.",
+        "target": "monitoringResources",
+        "code": "NestedDeploymentShortCircuited"
+      },
+      {
+        "message": "A nested deployment got short-circuited and all its resources got skipped from validation. This is due to a nested template having a parameter that was not fully evaluated (e.g. contains a reference() function). Please see https://aka.ms/WhatIfEvalStopped for more guidance.",
+        "target": "dataCollectionRules",
+        "code": "NestedDeploymentShortCircuited"
+      }
+    ]
+  },
+  "launch": {
+    "bound": true,
+    "httpStatus": 201,
+    "issuedUtc": "2026-12-04T12:01:49.171527+00:00",
+    "submissionCount": 1
+  },
+  "arm": {
+    "branches": [
+      {
+        "name": "clientVmDeployment",
+        "state": "Failed",
+        "errorCode": "DeploymentFailed",
+        "utc": "2026-12-04T12:14:49.239549+00:00"
+      },
+      {
+        "name": "dataCollectionRules",
+        "state": "Succeeded",
+        "errorCode": null,
+        "utc": "2026-12-04T12:02:46.213722+00:00"
+      },
+      {
+        "name": "monitoringResources",
+        "state": "Succeeded",
+        "errorCode": null,
+        "utc": "2026-12-04T12:02:50.666855+00:00"
+      }
+    ],
+    "state": "Failed",
+    "observedUtc": "2026-12-04T12:15:06.9946524Z"
+  },
+  "bootstrap": {
+    "operations": [
+      {
+        "id": "ada713f1a96141e384431883e45d4bb8",
+        "sequence": 14,
+        "at": "2026-12-04T12:06:05.8312201Z",
+        "elapsedMs": 281,
+        "boot": "2026-12-04T12:03:21.6234250Z",
+        "action": "Receive pinned script",
+        "target": "ArcServersLogonScript.ps1",
+        "outcome": "Succeeded",
+        "hint": null,
+        "code": []
+      },
+      {
+        "id": "cf63ea7fb14144b59d743650be6c3a56",
+        "sequence": 925,
+        "at": "2026-12-04T12:13:01.5236579Z",
+        "elapsedMs": null,
+        "boot": "2026-12-04T12:03:21.6234250Z",
+        "action": "Enable Windows optional feature",
+        "target": "VirtualMachinePlatform",
+        "outcome": "Started",
+        "hint": null,
+        "code": []
+      },
+      {
+        "id": "115a23f12eee4c339e10bb6129110432",
+        "sequence": 927,
+        "at": "2026-12-04T12:13:27.5673151Z",
+        "elapsedMs": 25986,
+        "boot": "2026-12-04T12:03:21.6234250Z",
+        "action": "Enable Windows optional feature",
+        "target": "VirtualMachinePlatform",
+        "outcome": "Succeeded",
+        "hint": null,
+        "code": []
+      },
+      {
+        "id": "1ab402ce673d4a2ba70a0fc8aafca5f5",
+        "sequence": 928,
+        "at": "2026-12-04T12:13:27.6148788Z",
+        "elapsedMs": null,
+        "boot": "2026-12-04T12:03:21.6234250Z",
+        "action": "Install Windows feature",
+        "target": "Hyper-V",
+        "outcome": "Started",
+        "hint": null,
+        "code": []
+      },
+      {
+        "id": "76279290556a44f99e9d2c082d337f20",
+        "sequence": 929,
+        "at": "2026-12-04T12:14:35.4054176Z",
+        "elapsedMs": 67727,
+        "boot": "2026-12-04T12:03:21.6234250Z",
+        "action": "Install Windows feature",
+        "target": "Hyper-V",
+        "outcome": "Failed",
+        "hint": null,
+        "code": []
+      }
+    ],
+    "reboot": "not_reached",
+    "nestedGuestsObserved": 0,
+    "nativeCause": "not_verified",
+    "systemWorker": "not_reached",
+    "pinAcceptedUtc": "2026-12-04T12:06:05.8312201Z",
+    "windowsFeatureState": {
+      "VirtualMachinePlatform": "Enabled",
+      "Containers": "Disabled"
+    },
+    "hyperVInstalled": false,
+    "hashMatched": true
+  },
+  "services": {
+    "workspace": [
+      "ArcBox-LA-r0014"
+    ],
+    "arcMachinesObserved": 0,
+    "ingestion": "not_reached",
+    "guestAssociations": "not_reached",
+    "dcr": [
+      "arcbox-ama-ct-dcr",
+      "arcbox-ama-vmi-perfAndda-dcr"
+    ],
+    "map": "not_reached"
+  },
+  "student": {
+    "rdp": "not_tested",
+    "labReady": false,
+    "ssms": "not_tested"
+  },
+  "access": {
+    "customInboundAllow": 0,
+    "newAccessOpened": false
+  },
+  "nextAction": "Read Windows servicing or CBS evidence for the Hyper-V role installation failure without rerunning Bootstrap."
+}
