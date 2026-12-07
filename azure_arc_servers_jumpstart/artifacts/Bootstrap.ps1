@@ -148,6 +148,7 @@ if (($options.PSObject.Properties['performance'] -and $options.performance -isno
 $runId = if ($options.runId) { $options.runId } else { $attempt }
 [Environment]::SetEnvironmentVariable('ArcBoxRunId', $runId, 'Machine')
 $script:ArcBoxJournal.run = $runId
+Initialize-ArcBoxDevLive -Work $work -Enable $options.devLiveBlob -StorageAccount $stagingStorageAccountName
 Write-ArcBoxHostEvent bootstrap start
 $stage = 'tasks'
 $fallback = 'task-register'
@@ -474,7 +475,8 @@ Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxClientReboot' {
 }
 Write-ArcBoxHostEvent reboot requested
 if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
-    Write-ArcBoxJournal bootstrap INFO 'Bootstrap staged the SYSTEM continuation after a pre-install reboot; Hyper-V installation and lab readiness are not yet verified.' -Durable
+    Write-ArcBoxJournal bootstrap INFO 'Bootstrap staged the SYSTEM continuation after a pre-install reboot; Hyper-V installation and lab readiness are not yet verified.' `
+        -Detail @{liveState='requested'} -Durable
 } else {
     Write-ArcBoxHostEvent bootstrap ok
 }
@@ -504,6 +506,7 @@ if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
     Write-ArcBoxJournal bootstrap INFO 'End of observed Bootstrap activity after failure.' -WorkshopRecap
     throw "ArcBox bootstrap failed [$reason]. See the local Bootstrap transcript."
 } finally {
+    Invoke-ArcBoxDevLiveFlush
     try { Stop-Transcript | Out-Null }
     catch { Write-Warning 'Bootstrap could not close its transcript. Check the journal and extension output.' -WarningAction Continue }
 }

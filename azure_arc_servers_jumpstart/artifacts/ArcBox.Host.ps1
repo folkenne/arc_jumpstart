@@ -235,6 +235,7 @@ function Write-ArcBoxJournal {
     $readableName = "scripts\$Owner.admin.log"
     $id = [guid]::NewGuid().ToString('N')
     $failed = @()
+    $journalPersisted = $false
     $sink = 'preparing records or taking the journal lock'
     $lock = $null
     try {
@@ -408,6 +409,7 @@ function Write-ArcBoxJournal {
                 if ($sink -eq 'WorkshopDeployment.log') { $j.workshopTitle = if ($WorkshopRecap) { $null } else { $title } }
                 if ($sink -eq $readableName) { $j.adminTitles[$Owner] = $title }
                 if ($sink -eq $advancedName) { $j.advancedTitle = $title }
+                if ($sink -eq $logName) { $journalPersisted = $true }
                 if ($sink -eq $logName -and $row.Contains('incident') -and $row.incident.relation -eq 'origin') {
                     $Failure.Exception.Data['ArcBoxIncidentId'] = $id
                 }
@@ -417,6 +419,7 @@ function Write-ArcBoxJournal {
     } catch {
         $failed += $sink
     } finally { if ($lock) { $lock.Dispose() } }
+    if ($journalPersisted -and $script:ArcBoxDevLive) { Publish-ArcBoxDevLive $row }
     if ($failed) {
         $summary = if ($Failure) { " Error type: $($Failure.Exception.GetType().FullName)." } else { '' }
         Write-Warning "Workshop journal write failed ($($failed -join ', ')) | Event $id | $Owner [$Stage/$Severity]. $Headline$summary Check task or extension output and surviving local logs." -WarningAction Continue
@@ -1201,10 +1204,286 @@ function Read-ArcBoxMetadataJson {
 function Assert-ArcBoxSuccessorOptions {
     param([pscustomobject]$Options)
     if ($null -eq $Options -or @($Options.PSObject.Properties | Where-Object {
-            $_.Name -cnotin 'machinePackages','performance','runId'
+            $_.Name -cnotin 'machinePackages','performance','runId','devLiveBlob'
         }).Count) {
         Stop-ArcBoxHostStep artifact-pin 'Unexpected bootstrap option; use only the reviewed machine-package and run settings.'
     }
+}
+
+function Write-ArcBoxDevLiveWarning([string]$Reason, [string]$Root) {
+    $line = "$([datetime]::UtcNow.ToString('o')) WARNING DEV Live Blob [$Reason]; provisioning continues."
+    try { [IO.File]::AppendAllText((Join-Path $Root 'DevLiveBlob.log'), "$line`r`n") }
+    catch { Write-Warning $line -WarningAction Continue }
+}
+
+function Get-ArcBoxDevLiveHash([byte[]]$Bytes) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function Get-ArcBoxDevLiveMachineScope {
+    @{
+        group = [Environment]::GetEnvironmentVariable('resourceGroup','Machine')
+        account = [Environment]::GetEnvironmentVariable('stagingStorageAccountName','Machine')
+        subscription = [Environment]::GetEnvironmentVariable('subscriptionId','Machine')
+        system = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
+    }
+}
+
+function Initialize-ArcBoxDevLive([string]$Work, $Enable, [string]$StorageAccount) {
+    $script:ArcBoxDevLive = $null
+    $journal = $script:ArcBoxJournal
+    try {
+        if ($null -ne $Enable -and $Enable -isnot [bool]) {
+            Write-ArcBoxDevLiveWarning 'invalid-opt-in' $journal.root
+            return
+        }
+        if ($null -ne $Enable -and !$Enable) { return }
+        $target = Join-Path $Work 'dev-live-blob.json'
+        $exists = Test-Path -LiteralPath $target
+        if ($Enable -ne $true -and -not $exists) { return }
+        $scope = Get-ArcBoxDevLiveMachineScope
+        if ($scope.group -cnotmatch '\Arg-arcbox-itpro-r([0-9]{4})\z') {
+            throw 'DEV group does not match.'
+        }
+        $number = $Matches[1]
+        if ($number -eq '0000' -or $scope.subscription -ine '4c07e0c7-f615-4d26-94fc-eb7a15dce752' -or
+            !$scope.system -or $scope.account -cnotmatch '\Aarcbox[a-z0-9]{13}\z' -or
+            ($Enable -eq $true -and $StorageAccount -cne $scope.account) -or
+            $journal.run -cnotmatch '\A[a-f0-9]{32}\z' -or $journal.attempt -cnotmatch '\A[a-f0-9]{32}\z' -or
+            $journal.release -cnotmatch '\A[a-f0-9]{40}\z') { throw 'DEV journal identity does not match.' }
+        $binding = [ordered]@{schema=1;account=$scope.account;group=$scope.group;run=$journal.run;
+            attempt=$journal.attempt;release=$journal.release}
+        if ($exists) {
+            $file = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+            if ($file.PSIsContainer -or $file.Length -gt 2048 -or
+                $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid persisted Live destination.' }
+            $staged = Get-Content -LiteralPath $target -Raw | ConvertFrom-Json -ErrorAction Stop
+            if (@($staged.PSObject.Properties).Count -ne $binding.Count -or
+                @($binding.Keys | Where-Object { $staged.$_ -cne $binding[$_] }).Count) {
+                throw 'Persisted Live destination does not match this run and attempt.'
+            }
+        } else {
+            $partial = "$target.partial"
+            Write-ArcBoxHyperVMarker $partial ($binding | ConvertTo-Json -Compress)
+            [IO.File]::Move($partial,$target)
+        }
+        $spool = Join-Path $Work 'dev-live-queue'
+        $sent = Join-Path $Work 'dev-live-sent'
+        foreach ($path in $spool,$sent) {
+            $directory = New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid Live evidence directory.' }
+        }
+        $script:ArcBoxDevLive = @{root=$journal.root; spool=$spool; sent=$sent; account=$binding.account; number=$number;run=$journal.run;
+            attempt=$journal.attempt; release=$journal.release; next=[datetime]::MinValue}
+    } catch {
+        Write-ArcBoxDevLiveWarning 'initialization-failed' $journal.root
+    }
+}
+
+function ConvertTo-ArcBoxDevLiveEvent($Row, $Live) {
+    if ($Row.script -cnotin 'Bootstrap.ps1','ArcBoxPostReboot.ps1' -or
+        $Row.run -cne $Live.run -or $Row.attempt -cne $Live.attempt -or $Row.release -cne $Live.release -or
+        $Row.id -cnotmatch '\A[a-f0-9]{32}\z' -or $Row.sequence -lt 1 -or
+        $Row.at -cnotmatch '\A[0-9T:.+-]{19,32}Z\z' -or $Row.boot -cnotmatch '\A[0-9T:.+-]{19,32}Z\z') { return }
+    $stages = 'bootstrap','disk','powershell','modules','artifacts','features','reboot','winget','dsc-common','dsc-itpro',
+        'tasks','performance','guest-access','proxy','arc-connect','arc-features','post-reboot','servers','workbook',
+        'packages','host-network','identity','vhd-images'
+    if ($Row.stage -cnotin $stages) { return }
+    $stage = $Row.stage
+    $detail = $Row.detail
+    $state = $detail.structuredState
+    if (!$state -and $detail.liveState -cin 'start','requested') { $state = $detail.liveState }
+    $code = $null
+    if ($Row.operation -ceq 'Verify SYSTEM continuation checkpoint' -and $detail.state -ceq 'checkpoint-verified' -and
+        $detail.principal -ceq 'SYSTEM' -and $detail.next -cin 'bcd-reboot','install','continue') {
+        $stage = 'system-resume'
+        $state = 'ok'
+        $code = $detail.next
+    } elseif ($detail.bootstrapContinued -eq $true -or $Row.level -ceq 'WARNING') {
+        $state = 'warning'
+    } elseif ($Row.level -ceq 'ERROR') {
+        $state = 'failed'
+    } elseif ($detail.outcome -ceq 'Retry') {
+        $state = 'retry'
+    }
+    if ($state -cnotin 'start','ok','failed','requested','warning','retry') { return }
+    if (!$code -and $state -cin 'failed','warning','retry') {
+        $moduleCode = $detail.moduleFailure.code
+        $code = if ($moduleCode -cin 'GalleryManager','GalleryRepository','GalleryDownload','GalleryTimeout',
+            'GalleryOutput','GalleryArchive','GalleryChildExit','PackageDigest','PackageLength','ArchiveIdentity') { $moduleCode }
+        elseif ($detail.reason -is [string] -and $script:ArcBoxHostReasons.ContainsKey($detail.reason)) { $detail.reason }
+        elseif ($state -eq 'retry') { 'operation-retry' }
+        elseif ($state -eq 'warning') { 'local-warning' }
+        else { 'operation-failed' }
+    }
+    $event = [ordered]@{id=$Row.id;sequence=[long]$Row.sequence;stage=$stage;state=$state;observedUtc=$Row.at;bootUtc=$Row.boot;
+        producer=$(if ($Row.script -ceq 'Bootstrap.ps1') {'bootstrap'} else {'system-worker'})}
+    if ($code) { $event.reasonCode = $code }
+    if ($Row.incident.relation -ceq 'propagated' -and $Row.incident.id -cmatch '\A[a-f0-9]{32}\z' -and $Row.incident.id -cne $Row.id) {
+        $event.causedBy = $Row.incident.id
+    }
+    [ordered]@{schemaVersion=1;kind='arcbox-dev-host-events';runNumber=$Live.number;runId=$Live.run;
+        attemptId=$Live.attempt;release=$Live.release;events=@($event)}
+}
+
+function Invoke-ArcBoxDevLiveHttp([string]$Uri,[string]$Method,[hashtable]$Headers,[byte[]]$Bytes) {
+    Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $handler.UseProxy = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    $client.MaxResponseContentBufferSize = 65536
+    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($Method), $Uri)
+    $timeout = [Threading.CancellationTokenSource]::new(1500)
+    $response = $null
+    try {
+        foreach ($key in $Headers.Keys) { [void]$request.Headers.TryAddWithoutValidation($key, [string]$Headers[$key]) }
+        if ($Method -ceq 'PUT') {
+            $request.Content = [Net.Http.ByteArrayContent]::new($Bytes)
+            $request.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
+        }
+        $task = $client.SendAsync($request, $timeout.Token)
+        if (!$task.Wait(1500)) { throw 'DEV delivery request timed out.' }
+        $response = $task.GetAwaiter().GetResult()
+        if ($Method -ceq 'GET' -and [int]$response.StatusCode -eq 200) {
+            return ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json).access_token
+        }
+        [int]$response.StatusCode
+    } finally {
+        if ($response) { $response.Dispose() }
+        $timeout.Dispose()
+        $request.Dispose()
+        $client.Dispose()
+    }
+}
+
+function Send-ArcBoxDevLiveBlob($Live, [string]$Name, [byte[]]$Bytes, [string]$Token) {
+    $uri = "https://$($Live.account).blob.core.windows.net/arcbox-run-$($Live.number)/$($Live.attempt)/$Name"
+    $headers = @{Authorization="Bearer $Token";'x-ms-version'='2023-11-03';'x-ms-blob-type'='BlockBlob';
+        'x-ms-date'=[datetime]::UtcNow.ToString('R');'If-None-Match'='*'}
+    try { Invoke-ArcBoxDevLiveHttp $uri PUT $headers $Bytes }
+    finally { $headers.Remove('Authorization') }
+}
+
+function Write-ArcBoxDevLiveBytes([string]$Path, [byte[]]$Bytes) {
+    if (Test-Path -LiteralPath $Path) { return }
+    $partial = "$Path.partial"
+    if ((Test-Path -LiteralPath $partial) -and
+        ((Get-Item -LiteralPath $partial -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Invalid pending local Live record.'
+    }
+    $handle = [IO.File]::Open($partial, 'Create', 'Write', 'None')
+    try { $handle.Write($Bytes,0,$Bytes.Length); $handle.Flush($true) }
+    finally { $handle.Dispose() }
+    [IO.File]::Move($partial,$Path)
+}
+
+function Save-ArcBoxDevLiveReceipt($Live,[string]$Name,[byte[]]$Bytes,[ValidateSet(201,412)][int]$Status,[string]$Hash) {
+    $payloadName = '\Ahost-events-[0-9]{12}-[a-f0-9]{64}\.json\z'
+    $path = Join-Path $Live.sent $Name
+    $firsts = @{}
+    foreach ($code in 201,412) {
+        $anchor = Join-Path $Live.sent "first-$code.json"
+        if (Test-Path -LiteralPath $anchor -PathType Leaf) {
+            $row = Get-Content -LiteralPath $anchor -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($row.payload -cnotmatch $payloadName -or $row.httpStatus -ne $code) { throw 'Invalid first Live receipt.' }
+            $firsts[$row.payload] = $true
+        }
+    }
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+        $saved = @(Get-ChildItem -LiteralPath $Live.sent -File -Filter 'host-events-*.json' -ErrorAction Stop |
+            Where-Object {$_.Name -cmatch $payloadName} | Sort-Object Name)
+        if ($saved.Count -ge 128) {
+            $old = $saved | Where-Object { !$firsts.ContainsKey($_.Name) } | Select-Object -First 1
+            if (!$old) { throw 'No eligible local Live record to rotate.' }
+            foreach ($suffix in '.201.receipt.json','.412.receipt.json','') {
+                [IO.File]::Delete($old.FullName + $suffix)
+                [IO.File]::Delete($old.FullName + $suffix + '.partial')
+            }
+        }
+        Write-ArcBoxDevLiveBytes $path $Bytes
+    }
+    $stored = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    if ($stored.Attributes -band [IO.FileAttributes]::ReparsePoint -or $stored.Length -ne $Bytes.Length -or
+        (Get-ArcBoxDevLiveHash ([IO.File]::ReadAllBytes($path))) -cne $Hash) { throw 'Local Live payload did not verify.' }
+    $receipt = [ordered]@{schemaVersion=1;observedUtc=[datetime]::UtcNow.ToString('o');httpStatus=$Status;
+        transport=$(if ($Status -eq 201) {'created'} else {'already-present'});
+        remoteIntegrity='not-verified';account=$Live.account;runId=$Live.run;attemptId=$Live.attempt;release=$Live.release;
+        blob="$($Live.attempt)/$Name";payload=$Name;sha256=$Hash}
+    $state = "$path.$Status.receipt.json"
+    Write-ArcBoxDevLiveBytes $state ([Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Compress)))
+    Write-ArcBoxDevLiveBytes (Join-Path $Live.sent "first-$Status.json") ([IO.File]::ReadAllBytes($state))
+}
+
+function Publish-ArcBoxDevLive($Row) {
+    $live = $script:ArcBoxDevLive
+    try {
+        $payload = ConvertTo-ArcBoxDevLiveEvent $Row $live
+        if (!$payload) { return }
+        $pending = @(Get-ChildItem -LiteralPath $live.spool -File -Filter 'host-events-*.json' -ErrorAction Stop)
+        if ($pending.Count -lt 64) {
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 5 -Compress))
+            $hash = Get-ArcBoxDevLiveHash $bytes
+            $name = "host-events-$('{0:D12}' -f [long]$Row.sequence)-$hash.json"
+            $path = Join-Path $live.spool $name
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+                $partial = "$path.partial"
+                [IO.File]::WriteAllBytes($partial, $bytes)
+                [IO.File]::Move($partial, $path)
+            }
+        }
+        Invoke-ArcBoxDevLiveFlush
+    } catch {
+        Write-ArcBoxDevLiveWarning 'local-queue-unavailable' $live.root
+    }
+}
+
+function Invoke-ArcBoxDevLiveFlush {
+    $live = $script:ArcBoxDevLive
+    if (!$live -or [datetime]::UtcNow -lt $live.next) { return }
+    $notice = 'local-queue-unavailable'
+    try {
+        $pending = @(Get-ChildItem -LiteralPath $live.spool -File -Filter 'host-events-*.json' -ErrorAction Stop)
+        if (!$pending.Count) { return }
+        $notice = 'managed-identity-unavailable'
+        $token = $null
+        for ($try = 0; $try -lt 2 -and !$token; $try++) {
+            try {
+                $answer = Invoke-ArcBoxDevLiveHttp 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F' GET @{Metadata='true'} $null
+                if ($answer -is [string] -and $answer -cmatch '\A[A-Za-z0-9._-]{30,16384}\z') { $token = $answer }
+            } catch { }
+        }
+        if (!$token) { throw 'Identity unavailable after two attempts.' }
+        $notice = 'blob-write-unavailable'
+        $batch = @($pending | Sort-Object Name | Select-Object -First 4)
+        foreach ($file in $batch) {
+            if ($file.Name -cnotmatch '\Ahost-events-[0-9]{12}-[a-f0-9]{64}\.json\z' -or $file.Length -gt 2048 -or
+                $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid queued DEV event.' }
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            $hash = Get-ArcBoxDevLiveHash $bytes
+            if ($bytes.Length -gt 2048 -or $file.Name -cnotlike "*-$hash.json") {
+                throw 'Queued DEV event bytes differ from their content address.'
+            }
+            $status = 0
+            for ($try = 0; $try -lt 2 -and $status -notin 201,412; $try++) {
+                try { $status = Send-ArcBoxDevLiveBlob $live $file.Name $bytes $token } catch { $status = 0 }
+            }
+            if ($status -notin 201,412) {
+                if ($status -in 401,403,404,408,409,429,500,502,503,504) { $notice = "blob-http-$status" }
+                throw 'Blob write unavailable after two attempts.'
+            }
+            $notice = 'local-receipt-unavailable'
+            Save-ArcBoxDevLiveReceipt $live $file.Name $bytes $status $hash
+            [IO.File]::Delete($file.FullName)
+            $notice = 'blob-write-unavailable'
+        }
+        if ($pending.Count -ge 64) { Write-ArcBoxDevLiveWarning 'queue-capacity' $live.root }
+    } catch {
+        $live.next = [datetime]::UtcNow.AddSeconds(30)
+        Write-ArcBoxDevLiveWarning $notice $live.root
+    } finally { $token = $null }
 }
 
 function Get-ArcBoxScriptPins {

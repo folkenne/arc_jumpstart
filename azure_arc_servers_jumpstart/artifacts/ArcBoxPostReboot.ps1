@@ -29,7 +29,9 @@ try {
         release = $release
     }
     Start-ArcBoxJournal -ScriptName 'ArcBoxPostReboot.ps1' -Boot $boot -Release $release
-    Write-ArcBoxJournal post-reboot INFO 'SYSTEM startup worker entered. Checking the registered task and Hyper-V reboot.'
+    Initialize-ArcBoxDevLive -Work $work
+    Write-ArcBoxJournal post-reboot INFO 'SYSTEM startup worker entered. Checking the registered task and Hyper-V reboot.' `
+        -Detail @{liveState='start'}
     Write-ArcBoxJournal artifacts INFO 'Loading the PowerShell 7 lab profile.' -Owner 'PSProfile.ps1'
     try { . (Join-Path $PSHOME 'Profile.ps1') }
     catch {
@@ -176,6 +178,7 @@ try {
     Write-ArcBoxHostEvent post-reboot failed (Get-ArcBoxHostFailureCode $_ 'checkpoint') -Failure $_
     throw
 } finally {
+    Invoke-ArcBoxDevLiveFlush
     $lock.Dispose()
     if ($transcribing) {
         Write-ArcBoxJournal post-reboot INFO 'End of observed SYSTEM worker activity.' -WorkshopRecap
