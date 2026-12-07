@@ -67,10 +67,11 @@ try {
         Write-ArcBoxHostEvent features failed (Get-ArcBoxHostFailureCode $_ 'windows-features') -Failure $_
         throw
     }
-    if ($hyperVStep -eq 'install') {
+    if ($hyperVStep -in 'bcd-reboot','install') {
+        $taskName = if ($hyperVStep -eq 'bcd-reboot') {'ArcBoxHyperVBcdReboot'} else {'ArcBoxHyperVReboot'}
         try {
-            Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxHyperVReboot' {
-                Register-ArcBoxClientReboot -TaskName 'ArcBoxHyperVReboot'
+            Invoke-ArcBoxOperation reboot 'Schedule client reboot' $taskName {
+                Register-ArcBoxClientReboot -TaskName $taskName
             }
         } catch {
             Write-ArcBoxHostEvent reboot failed (Get-ArcBoxHostFailureCode $_ 'task-register') -Failure $_

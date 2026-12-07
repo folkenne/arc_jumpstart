@@ -1853,6 +1853,7 @@ function Get-ArcBoxHyperVBcd {
 function Get-ArcBoxHyperVStep {
     param([string]$Work, [string]$Boot, [bool]$Resume)
     $pending = Join-Path $Work 'hyperv-servicing.json'
+    $second = Join-Path $Work 'hyperv-bcd-reboot.json'
     $bcdDone = Join-Path $Work 'hyperv-bcd-write.ok'
     $started = Join-Path $Work 'hyperv-install.started'
     $done = Join-Path $Work 'hyperv-install.ok'
@@ -1867,20 +1868,35 @@ function Get-ArcBoxHyperVStep {
         return 'continue'
     }
     if (Test-Path -LiteralPath $started) { throw 'Hyper-V installation was interrupted or failed. Do not reinstall automatically.' }
+    $until = [datetimeoffset]::UtcNow.AddMinutes(30)
     if ($Resume) {
         $intent = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
-        if ([datetimeoffset]$Boot -le [datetimeoffset]$intent.boot -or
-            [datetimeoffset]::UtcNow -ge [datetimeoffset]$intent.untilUtc) {
+        $until = [datetimeoffset]$intent.untilUtc
+        if ($intent.phase -cnotin 'servicing','bcd' -or [datetimeoffset]$Boot -le [datetimeoffset]$intent.boot -or
+            [datetimeoffset]::UtcNow -ge $until) {
             throw 'The bounded SYSTEM pre-install resume requires a new boot before its deadline.'
         }
-        if ($intent.bcdWriteRequired -isnot [bool] -or $intent.writeReceipt -cnotmatch '\A[a-f0-9]{32}\z') {
-            throw 'Invalid pre-install reboot receipt.'
+        if (Test-Path -LiteralPath $second) {
+            $bcdIntent = [IO.File]::ReadAllText($second) | ConvertFrom-Json
+            if ($intent.phase -cne 'servicing' -or $bcdIntent.phase -cne 'bcd' -or
+                [datetimeoffset]$bcdIntent.untilUtc -ne $until -or
+                [datetimeoffset]$bcdIntent.boot -le [datetimeoffset]$intent.boot -or
+                [datetimeoffset]$Boot -le [datetimeoffset]$bcdIntent.boot) {
+                throw 'The bounded BCD continuation requires a new boot after servicing.'
+            }
+            $intent = $bcdIntent
         }
-        if ($intent.bcdWriteRequired -and
-            (!(Test-Path -LiteralPath $bcdDone -PathType Leaf) -or [IO.File]::ReadAllText($bcdDone) -cne $intent.writeReceipt)) {
-            throw 'BCD preparation was interrupted or not verified. Do not retry the write automatically.'
+        if ($intent.phase -ceq 'bcd') {
+            if ($intent.writeReceipt -cnotmatch '\A[a-f0-9]{32}\z' -or
+                !(Test-Path -LiteralPath $bcdDone -PathType Leaf) -or
+                [IO.File]::ReadAllText($bcdDone) -cne $intent.writeReceipt) {
+                throw 'BCD preparation was interrupted or not verified. Do not retry the write automatically.'
+            }
+            if ($intent.loader -ine (Get-ArcBoxHyperVLoaderId '{current}')) {
+                throw 'The running BCD loader differs from the prepared loader.'
+            }
         }
-    } elseif (Test-Path -LiteralPath $pending) {
+    } elseif ((Test-Path -LiteralPath $pending) -or (Test-Path -LiteralPath $second) -or (Test-Path -LiteralPath $bcdDone)) {
         throw 'A servicing reboot was already requested. Do not request it again.'
     }
 
@@ -1896,30 +1912,45 @@ function Get-ArcBoxHyperVStep {
         -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot; servicing=$servicing; bcd=$bcd; wmi=$wmi} -DetailedOnly -Durable
     $servicingPending = $servicing.Values -contains $true
     $bcdWriteRequired = $bcd.effective -ne 'Auto'
-    if ($Resume) {
-        if ($bcdWriteRequired) { throw 'BCD Auto is not verified after the one permitted pre-install reboot.' }
-        if ($servicingPending) { throw 'Servicing still requires a restart after the one permitted pre-install reboot.' }
-        return 'install'
-    }
-    if ($servicingPending -or $bcdWriteRequired) {
-        $intent = @{boot=$Boot;untilUtc=[datetimeoffset]::UtcNow.AddMinutes(30).ToString('o');
-            bcdWriteRequired=$bcdWriteRequired;servicingPending=$servicingPending;writeReceipt=[guid]::NewGuid().ToString('N')}
-        Write-ArcBoxHyperVMarker $pending ($intent | ConvertTo-Json -Compress)
-        if ($bcdWriteRequired) {
-            Invoke-ArcBoxOperation features 'Set Hyper-V BCD launch type' 'Windows boot loader' {
-                $null = Invoke-ArcBoxHyperVBcd -Arguments @('/set','{current}','hypervisorlaunchtype','Auto')
-                $verified = Get-ArcBoxHyperVBcd
-                if ($verified.effective -ne 'Auto' -or $verified.entries[0].value -ne 'Auto') {
-                    throw 'Explicit BCD Auto did not verify after the write.'
-                }
-                Write-ArcBoxHyperVMarker $bcdDone $intent.writeReceipt
-            }
-        }
-        Write-ArcBoxJournal reboot INFO 'Hyper-V installation is deferred to SYSTEM after one pre-install reboot.' `
-            -Detail @{bcdWriteRequired=$bcdWriteRequired;servicingPending=$servicingPending} -Durable
+    if ($servicingPending) {
+        if ($Resume) { throw 'Servicing still requires a restart after the permitted servicing reboot.' }
+        $servicingIntent = @{phase='servicing';boot=$Boot;untilUtc=$until.ToString('o')}
+        Write-ArcBoxHyperVMarker $pending ($servicingIntent | ConvertTo-Json -Compress)
+        Write-ArcBoxJournal reboot INFO 'Hyper-V installation and any BCD change are deferred until servicing has restarted.' -Durable
         return 'servicing-reboot'
     }
-    return 'install'
+    if ($Resume -and $intent.phase -ceq 'bcd' -and ($bcdWriteRequired -or $bcd.entries[0].value -cne 'Auto')) {
+        throw 'BCD Auto is not verified after the permitted BCD reboot.'
+    }
+    if (!$bcdWriteRequired) { return 'install' }
+    if (Test-Path -LiteralPath $bcdDone) { throw 'Unexpected BCD write receipt; no write was attempted.' }
+    $loader = Get-ArcBoxHyperVLoaderId '{current}'
+    $nextLoader = Get-ArcBoxHyperVLoaderId '{default}'
+    if ($loader -ine $nextLoader) { throw 'The current and default BCD loaders differ; no write was attempted.' }
+    $bcdIntent = @{phase='bcd';boot=$Boot;untilUtc=$until.ToString('o');loader=$loader;writeReceipt=[guid]::NewGuid().ToString('N')}
+    $intentPath = if ($Resume) {$second} else {$pending}
+    Write-ArcBoxHyperVMarker $intentPath ($bcdIntent | ConvertTo-Json -Compress)
+    Invoke-ArcBoxOperation features 'Set Hyper-V BCD launch type' 'Windows boot loader' {
+        $null = Invoke-ArcBoxHyperVBcd -Arguments @('/set',$loader,'hypervisorlaunchtype','Auto')
+        $verified = Get-ArcBoxHyperVBcd
+        if ($verified.effective -ne 'Auto' -or $verified.entries[0].value -ne 'Auto' -or
+            $loader -ine (Get-ArcBoxHyperVLoaderId '{current}')) {
+            throw 'Explicit BCD Auto did not verify on the prepared loader.'
+        }
+        Write-ArcBoxHyperVMarker $bcdDone $bcdIntent.writeReceipt
+    }
+    Write-ArcBoxJournal reboot INFO 'Hyper-V installation is deferred until the explicit BCD Auto survives one normal restart.' `
+        -Detail @{loader=$loader;phase='bcd';afterServicingReboot=$Resume} -Durable
+    return 'bcd-reboot'
+}
+
+function Get-ArcBoxHyperVLoaderId([ValidateSet('{current}','{default}')][string]$Alias) {
+    $lines = @(Invoke-ArcBoxHyperVBcd -Arguments @('/enum',$Alias,'/v'))
+    $id = @($lines | Where-Object {$_ -match '^\s*identifier\b'})
+    if ($id.Count -ne 1 -or $id[0] -notmatch '^\s*identifier\s+(\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\})\s*$') {
+        throw 'BCD loader identifier is ambiguous.'
+    }
+    $Matches[1]
 }
 
 function Write-ArcBoxHyperVMarker([string]$Path, [string]$Value) {
@@ -1979,7 +2010,7 @@ function Save-ArcBoxHyperVServerManagerEvidence([string]$Work, [datetime]$Start,
     }
 }
 
-function Register-ArcBoxClientReboot([ValidateSet('ArcBoxClientReboot','ArcBoxHyperVReboot')][string]$TaskName) {
+function Register-ArcBoxClientReboot([ValidateSet('ArcBoxClientReboot','ArcBoxHyperVBcdReboot','ArcBoxHyperVReboot')][string]$TaskName) {
     $at = (Get-Date).AddMinutes(2)
     $trigger = New-ScheduledTaskTrigger -Once -At $at
     $trigger.EndBoundary = $at.AddMinutes(5).ToString('s')
