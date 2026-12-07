@@ -107,64 +107,12 @@ function Get-ArcBoxMachinePackageVersion {
     }
 }
 
-function Get-ArcBoxReviewedAssetRedirect {
-    param([string]$Location, [string]$AssetPath)
-    if (-not $AssetPath -or $Location -cnotmatch ('\Ahttps://release-assets\.githubusercontent\.com' + [regex]::Escape($AssetPath) + '\?[^\s#\\]+\z')) {
-        throw 'Unexpected installer redirect destination.'
-    }
-    $target = [uri]$Location
-    if (-not $target.IsAbsoluteUri -or $target.Scheme -cne 'https' -or
-        $target.IdnHost -cne 'release-assets.githubusercontent.com' -or -not $target.IsDefaultPort -or $target.UserInfo -or $target.Fragment) {
-        throw 'Unexpected installer redirect destination.'
-    }
-    $target
-}
-
 function Save-ArcBoxMachineAsset {
-    param([string]$Id, [string]$Uri, [string]$Path)
-    $reviewed, $assetPath = switch -CaseSensitive ($Id) {
-        'Git.Git' {
-            'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
-            '/github-production-release-asset/23216272/5b3798ad-0b47-4c8d-9b26-e00bfc8b850e'
-        }
-        'Microsoft.Azure.AZCopy.10' {
-            'https://github.com/Azure/azure-storage-azcopy/releases/download/v10.34.2/azcopy_windows_amd64_10.34.2.zip'
-            '/github-production-release-asset/114798676/2dbcf361-0df2-4da1-a1bb-142005d0ed82'
-        }
-        'Microsoft.WindowsTerminal' {
-            'https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.WindowsTerminal_1.25.3131.0_x64.zip'
-            '/github-production-release-asset/100060912/8c3d82dc-3343-497e-ba88-ad42407b2a1f'
-        }
+    param([string]$Uri, [string]$Path)
+    if ($PSVersionTable.PSEdition -cne 'Core') {
+        throw 'Installer downloads require PowerShell 7 for HTTPS redirect protection.'
     }
-    if (-not $reviewed -or $Uri -cne $reviewed) {
-        Invoke-WebRequest -Uri $Uri -OutFile $Path -MaximumRedirection 0 -TimeoutSec 300 -ErrorAction Stop
-        return
-    }
-
-    Add-Type -AssemblyName System.Net.Http
-    $handler = [Net.Http.HttpClientHandler]::new()
-    $handler.AllowAutoRedirect = $false
-    $handler.UseCookies = $false
-    $handler.UseDefaultCredentials = $false
-    $client = [Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds(300)
-    $client.MaxResponseContentBufferSize = 70MB
-    $response = $null
-    try {
-        $response = $client.GetAsync([uri]$Uri).GetAwaiter().GetResult()
-        if ([int]$response.StatusCode -eq 302) {
-            $target = Get-ArcBoxReviewedAssetRedirect ($response.Headers.Location.OriginalString) $assetPath
-            $response.Dispose()
-            $response = $null
-            $response = $client.GetAsync($target).GetAwaiter().GetResult()
-        }
-        if ([int]$response.StatusCode -ne 200) { throw 'Unexpected installer response status.' }
-        $file = [IO.File]::Open($Path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { $null = $response.Content.CopyToAsync($file).GetAwaiter().GetResult() } finally { $file.Dispose() }
-    } finally {
-        if ($response) { $response.Dispose() }
-        $client.Dispose()
-    }
+    Invoke-WebRequest -Uri $Uri -OutFile $Path -MaximumRedirection 5 -TimeoutSec 300 -ErrorAction Stop
 }
 
 function Get-ArcBoxDesktopToolFiles {
@@ -270,7 +218,7 @@ function Install-ArcBoxMachinePackage {
         }
         $asset = Join-Path $Work "$id.$kind"
         try {
-            Save-ArcBoxMachineAsset -Id $id -Uri $pin.uri -Path $asset
+            Save-ArcBoxMachineAsset -Uri $pin.uri -Path $asset
         } catch { Stop-ArcBoxHostStep winget-setup "Could not retrieve the reviewed installer for $id." }
         $assetHash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($assetHash -cne $pin.sha256) {

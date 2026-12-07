@@ -434,7 +434,7 @@ function ConvertTo-ArcBoxOperationError {
         ('(?ix)\AThe\s+specified\s+module\s+[''"](?<dependency>{0})[''"]\s+was\s+not\s+loaded\s+because\s+no\s+valid\s+module\s+file\s+was\s+found\s+in\s+any\s+module\s+directory\.\z' -f $package),
         ('(?i)\A(?:Required|Missing) dependency [''"](?<dependency>{0})[''"](?: was not found| is missing)?\.?\z' -f $package),
         ('(?i)\A(?:Gallery package|Staged module) [''"](?<package>{0})[''"] (?:has an invalid digest|has an invalid manifest|has an unexpected archive identity or version|is missing|could not be downloaded)\.?\z' -f $package),
-        '\APSGallery (?:www|cdn)\.powershellgallery\.com (?:transport failure: [A-Za-z]{3,32}|HTTP status: [1-5][0-9]{2})\.\z',
+        '\APSGallery package download timed out\.\z',
         '\APackage (?:byte count|SHA-512) does not match the lock\.\z',
         '\A(?:Archive contains an unsafe file entry|Archive extraction failed|Manifest read failed|Manifest version mismatch|Loaded module version mismatch|Loaded module path mismatch|Locked dependency constraint is not satisfied|Manifest dependency constraint is not satisfied|Verified module files do not match the existing installation|Module origin includes a reparse point|Required module import failed|Required command provider check failed|Alternate required module is visible to the worker|Package archive identity or version mismatch)\.\z',
         '\A(?:Module command did not resolve from the verified version|Module operation failed; native error text withheld|Module package staging exceeded its time budget)\.\z',
@@ -455,7 +455,7 @@ function Get-ArcBoxModuleFailureDetail {
     if (!$Detail) { return }
     $safe = @{}
     $rules = @{
-        code = '\A(?:UnsafeEntry|ExtractionFailed|ManifestRead|ManifestVersion|ModuleVersion|ModulePath|LockDependency|ManifestDependency|ExistingFiles|ReparsePoint|ImportFailed|CommandProvider|AlternateModule|ArchiveIdentity|PackageLength|PackageDigest)\z'
+        code = '\A(?:UnsafeEntry|ExtractionFailed|ManifestRead|ManifestVersion|ModuleVersion|ModulePath|LockDependency|ManifestDependency|ExistingFiles|ReparsePoint|ImportFailed|CommandProvider|AlternateModule|ArchiveIdentity|PackageLength|PackageDigest|GalleryManager|GalleryRepository|GalleryDownload|GalleryTimeout|GalleryOutput|GalleryArchive|GalleryChildExit)\z'
         observedVersion = '\A[0-9]+(?:\.[0-9]+){1,3}\z'
         lockedVersion = '\A[0-9]+(?:\.[0-9]+){1,3}\z'
         requestingModule = '\A[A-Za-z][A-Za-z0-9._-]{0,115}\z'
@@ -480,6 +480,9 @@ function Get-ArcBoxModuleFailureDetail {
     foreach ($key in 'expectedBytes','observedBytes') {
         $value = $Detail.$key
         if (($value -is [int] -or $value -is [long]) -and $value -ge 0) { $safe[$key] = [long]$value }
+    }
+    if ($Detail.httpStatus -is [int] -and $Detail.httpStatus -ge 400 -and $Detail.httpStatus -le 599) {
+        $safe.httpStatus = $Detail.httpStatus
     }
     $safe
 }
@@ -1931,8 +1934,13 @@ function Write-ArcBoxHyperVMarker([string]$Path, [string]$Value) {
 function Install-ArcBoxHyperV([string]$Work, [string]$Boot) {
     Write-ArcBoxHyperVMarker (Join-Path $Work 'hyperv-install.started') $Boot
     Invoke-ArcBoxOperation features 'Install Windows feature' 'Hyper-V' {
+        $installStart = [datetime]::UtcNow
         try {
-            $result = Install-WindowsFeature -Name Hyper-V -IncludeAllSubFeature -IncludeManagementTools -ErrorAction Stop
+            try {
+                $result = Install-WindowsFeature -Name Hyper-V -IncludeAllSubFeature -IncludeManagementTools -ErrorAction Stop
+            } finally {
+                $installEnd = [datetime]::UtcNow
+            }
             $result | Export-Clixml -LiteralPath (Join-Path $Work 'hyperv-native-result.clixml') -NoClobber
             Write-ArcBoxJournal features INFO 'Hyper-V native installation result observed.' -DetailedOnly -Durable `
                 -Operation 'Observe Hyper-V installation result' -Detail @{
@@ -1945,7 +1953,29 @@ function Install-ArcBoxHyperV([string]$Work, [string]$Boot) {
             # The complete native error stays under the protected attempt directory.
             $_ | Export-Clixml -LiteralPath (Join-Path $Work 'hyperv-native-error.clixml') -NoClobber
             throw
+        } finally {
+            Save-ArcBoxHyperVServerManagerEvidence $Work $installStart $installEnd
         }
+    }
+}
+
+function Save-ArcBoxHyperVServerManagerEvidence([string]$Work, [datetime]$Start, [datetime]$End) {
+    $channel = 'Microsoft-Windows-ServerManager-MultiMachine/Operational'
+    $receipt = [ordered]@{channel=$channel; startUtc=$Start.ToString('o'); endUtc=$End.ToString('o');
+        state='unavailable'; truncated=$false; events=@()}
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{LogName=$channel; Id=9211; StartTime=$Start; EndTime=$End} `
+            -MaxEvents 33 -ErrorAction Stop)
+        $receipt.events = @($events | Select-Object -First 32 | ForEach-Object { $_.ToXml() })
+        $receipt.truncated = $events.Count -gt 32
+        $receipt.state = if ($events.Count) { 'observed' } else { 'no-matching-events' }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') { $receipt.state = 'no-matching-events' }
+    }
+    try {
+        Write-ArcBoxHyperVMarker (Join-Path $Work 'hyperv-server-manager.json') (ConvertTo-Json -InputObject $receipt -Depth 4 -Compress)
+    } catch {
+        Write-ArcBoxJournal features WARNING 'The private Server Manager evidence receipt could not be written.' -DetailedOnly
     }
 }
 

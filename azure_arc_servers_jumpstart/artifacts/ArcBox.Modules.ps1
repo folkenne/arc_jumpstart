@@ -97,67 +97,89 @@ function Get-ArcBoxProvisioningPins {
     }
 }
 
-function Get-ArcBoxGalleryResponse {
-    param([Net.HttpWebRequest]$Request)
-    try { $Request.GetResponse() }
-    catch {
-        $failure = $_.Exception
-        while ($failure -and $failure -isnot [Net.WebException]) { $failure = $failure.InnerException }
-        if ($failure -isnot [Net.WebException]) { throw }
-        $hostName = $Request.RequestUri.DnsSafeHost
-        if ($failure.Response -is [Net.HttpWebResponse]) {
-            try { throw "PSGallery $hostName HTTP status: $([int]$failure.Response.StatusCode)." }
-            finally { $failure.Response.Dispose() }
+function Receive-ArcBoxGalleryPackage {
+    param($Pin,[string]$Path,[string]$Pwsh)
+    $scratch = "$Path.download"
+    if (Test-Path -LiteralPath $scratch) { throw 'Package download scratch already exists.' }
+    [void][IO.Directory]::CreateDirectory($scratch)
+    Protect-ArcBoxDirectory $scratch
+    try {
+        $download = {
+            $ErrorActionPreference = 'Stop'
+            $phase = 'GalleryManager'
+            try {
+                if ($PSVersionTable.PSVersion.ToString() -cne '7.6.10') { throw 'Unexpected package download engine.' }
+                $manager = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.PSResourceGet\Microsoft.PowerShell.PSResourceGet.psd1'
+                Import-Module -Name $manager -ErrorAction Stop
+                $phase = 'GalleryRepository'
+                if (!(Get-PSResourceRepository | Where-Object Name -eq 'PSGallery')) {
+                    Register-PSResourceRepository -PSGallery -ErrorAction Stop
+                }
+                $phase = 'GalleryDownload'
+                Save-PSResource -Name $env:ARCBOX_PACKAGE_NAME -Version $env:ARCBOX_PACKAGE_VERSION `
+                    -Repository PSGallery -AsNupkg -SkipDependencyCheck -Path $env:ARCBOX_PACKAGE_SCRATCH `
+                    -TrustRepository -Quiet -ErrorAction Stop
+            } catch {
+                $httpStatus = 0
+                for ($cause = $_.Exception; $cause; $cause = $cause.InnerException) {
+                    if ($cause -is [Net.Http.HttpRequestException] -and $null -ne $cause.StatusCode) {
+                        $httpStatus = [int]$cause.StatusCode
+                        break
+                    }
+                }
+                [Console]::Error.WriteLine("ARCBOX_GALLERY_FAILURE:${phase}:$httpStatus")
+                exit 1
+            }
         }
-        throw "PSGallery $hostName transport failure: $($failure.Status)."
+        $info = [Diagnostics.ProcessStartInfo]::new($Pwsh)
+        $info.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' +
+            [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($download.ToString()))
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $info.RedirectStandardError = $true
+        $info.EnvironmentVariables['PSModulePath'] = Join-Path (Split-Path -Parent $Pwsh) 'Modules'
+        $info.EnvironmentVariables['ARCBOX_PACKAGE_NAME'] = $Pin.name
+        $info.EnvironmentVariables['ARCBOX_PACKAGE_VERSION'] = $Pin.version
+        $info.EnvironmentVariables['ARCBOX_PACKAGE_SCRATCH'] = $scratch
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            if (!$process.WaitForExit(90000)) {
+                $process.Kill()
+                [void]$process.WaitForExit(5000)
+                Stop-ArcBoxModuleOperation 'GalleryTimeout' 'PSGallery package download timed out.'
+            }
+            if (!$stdout.Wait(5000) -or !$stderr.Wait(5000)) {
+                Stop-ArcBoxModuleOperation 'GalleryOutput' "Gallery package '$($Pin.name)' could not be downloaded."
+            }
+            if ($process.ExitCode -ne 0) {
+                $reason = Get-ArcBoxGalleryFailure $stderr.Result
+                Stop-ArcBoxModuleOperation $reason.code "Gallery package '$($Pin.name)' could not be downloaded." $reason
+            }
+        } finally { $process.Dispose() }
+        $saved = @(Get-ChildItem -LiteralPath $scratch -File -Filter '*.nupkg')
+        if ($saved.Count -ne 1 -or ($saved[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Stop-ArcBoxModuleOperation 'GalleryArchive' "Gallery package '$($Pin.name)' could not be downloaded."
+        }
+        [IO.File]::Move($saved[0].FullName,$Path)
+    } finally {
+        try {
+            Assert-ArcBoxModuleDirectory $scratch
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-ArcBoxJournal modules WARNING 'Protected Gallery download scratch could not be removed.' -DetailedOnly -Failure $_
+        }
     }
 }
 
-function Receive-ArcBoxGalleryPackage {
-    param($Pin,[string]$Path)
-    $first = [uri]("https://www.powershellgallery.com/api/v2/package/$($Pin.name)/$($Pin.version)")
-    $expected = "/packages/$($Pin.name).$($Pin.version).nupkg"
-    $request = [Net.HttpWebRequest]::Create($first)
-    $request.AllowAutoRedirect = $false
-    $request.Timeout = $request.ReadWriteTimeout = 20000
-    $response = Get-ArcBoxGalleryResponse $request
-    try {
-        if ([int]$response.StatusCode -ne 302) { throw "Gallery package '$($Pin.name)' could not be downloaded" }
-        $location = [uri]$response.Headers['Location']
-        if (!$location.IsAbsoluteUri -or $location.Scheme -cne 'https' -or $location.DnsSafeHost -cne 'cdn.powershellgallery.com' -or
-            !$location.IsDefaultPort -or $location.UserInfo -or $location.AbsolutePath -ine $expected -or $location.Query -or $location.Fragment) {
-            throw "Gallery package '$($Pin.name)' could not be downloaded"
-        }
-    } finally { $response.Dispose() }
-    $request = [Net.HttpWebRequest]::Create($location)
-    $request.AllowAutoRedirect = $false
-    $request.Timeout = $request.ReadWriteTimeout = 20000
-    $response = Get-ArcBoxGalleryResponse $request
-    try {
-        if ([int]$response.StatusCode -ne 200) { throw "PSGallery cdn.powershellgallery.com HTTP status: $([int]$response.StatusCode)." }
-        if ($response.ContentLength -ge 0 -and $response.ContentLength -ne $Pin.bytes) {
-            Stop-ArcBoxModuleOperation PackageLength 'Package byte count does not match the lock.' `
-                @{expectedBytes=$Pin.bytes; observedBytes=$response.ContentLength}
-        }
-        $src = $response.GetResponseStream()
-        $dst = [IO.File]::Open($Path,'CreateNew')
-        try {
-            $buffer = [byte[]]::new(65536)
-            $total = 0L
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            while (($n = $src.Read($buffer,0,$buffer.Length)) -gt 0) {
-                $total += $n
-                if ($total -gt $Pin.bytes) {
-                    Stop-ArcBoxModuleOperation PackageLength 'Package byte count does not match the lock.' `
-                        @{expectedBytes=$Pin.bytes; observedBytes=$total}
-                }
-                if ($clock.Elapsed.TotalSeconds -gt 90) {
-                    throw "Gallery package '$($Pin.name)' could not be downloaded"
-                }
-                $dst.Write($buffer,0,$n)
-            }
-        } finally { $dst.Dispose(); $src.Dispose() }
-    } finally { $response.Dispose() }
+function Get-ArcBoxGalleryFailure([string]$Output) {
+    $markers = [regex]::Matches($Output, '(?m)^ARCBOX_GALLERY_FAILURE:(GalleryManager|GalleryRepository|GalleryDownload):(0|[45][0-9]{2})\r?$')
+    if ($markers.Count -ne 1) { return @{code='GalleryChildExit'} }
+    $reason = @{code=$markers[0].Groups[1].Value}
+    $status = [int]$markers[0].Groups[2].Value
+    if ($status -ne 0) { $reason.httpStatus = $status }
+    $reason
 }
 
 function Expand-ArcBoxVerifiedModule {
@@ -505,7 +527,7 @@ function Install-ArcBoxLockedModules {
             $folder = Join-Path $stageDir "$i"
             if (!(Invoke-ArcBoxPackageAction $pin 'Download pinned module' PSGallery $blocking {
                 if ($budget.Elapsed.TotalMinutes -ge 15) { throw 'Module package staging exceeded its time budget.' }
-                Receive-ArcBoxGalleryPackage $pin $package
+                Receive-ArcBoxGalleryPackage $pin $package $Pwsh
             })) { $warnings++; continue }
             if (!(Invoke-ArcBoxPackageAction $pin 'Verify and stage module' PSGallery $blocking {
                 [void][IO.Directory]::CreateDirectory($folder)

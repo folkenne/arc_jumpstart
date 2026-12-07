@@ -149,6 +149,19 @@ $runId = if ($options.runId) { $options.runId } else { $attempt }
 [Environment]::SetEnvironmentVariable('ArcBoxRunId', $runId, 'Machine')
 $script:ArcBoxJournal.run = $runId
 Write-ArcBoxHostEvent bootstrap start
+$stage = 'tasks'
+$fallback = 'task-register'
+Invoke-ArcBoxOperation tasks 'Enable task execution evidence' 'TaskScheduler/Operational' {
+    $history = [System.Diagnostics.Eventing.Reader.EventLogConfiguration]::new('Microsoft-Windows-TaskScheduler/Operational')
+    try {
+        if (-not $history.IsEnabled) {
+            $history.IsEnabled = $true
+            $history.SaveChanges()
+        }
+    } finally {
+        $history.Dispose()
+    }
+}
 $performanceDir = $null
 if ($options.performance) {
     try {
@@ -369,17 +382,6 @@ if ($serverManagerTask) {
 $stage = 'tasks'
 $fallback = 'task-register'
 Write-ArcBoxHostEvent tasks start
-Invoke-ArcBoxOperation tasks 'Enable task execution evidence' 'TaskScheduler/Operational' {
-    $history = [System.Diagnostics.Eventing.Reader.EventLogConfiguration]::new('Microsoft-Windows-TaskScheduler/Operational')
-    try {
-        if (-not $history.IsEnabled) {
-            $history.IsEnabled = $true
-            $history.SaveChanges()
-        }
-    } finally {
-        $history.Dispose()
-    }
-}
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4)
 $startupAction = New-ScheduledTaskAction -Execute $pwsh -Argument (Get-ArcBoxStartupArguments $work) -WorkingDirectory $work
@@ -485,6 +487,11 @@ if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
             -LabImpact 'Automated guest preparation is not verified for this attempt.' -NextCheck $script:ArcBoxHostReasons[$reason]
     }
     $failure = $_
+    if ($stage -ceq 'modules') {
+        Write-ArcBoxJournal bootstrap ERROR 'Bootstrap stopped at the blocking module gate, before BCD, SYSTEM continuation and Hyper-V.' `
+            -Operation 'Stop at module gate' -Detail @{terminalGate='modules'; notReached=@('bcd','system-resume','hyperv')} `
+            -Failure $failure -DetailedOnly
+    }
     try {
         $detail = "Bootstrap stage: $stage; decision: $reason; error: $($failure.Exception.GetType().FullName); line: $($failure.InvocationInfo.ScriptLineNumber). See the paired administrator log."
         Set-Content -LiteralPath (Join-Path $Env:ArcBoxLogsDir "Bootstrap-error-$attempt.log") -Value $detail -ErrorAction Stop

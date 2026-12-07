@@ -48,8 +48,17 @@ try {
     }
     $prepared = (Get-Content -LiteralPath (Join-Path $work 'PreparedOnBoot.txt') -Raw).Trim()
     Assert-ArcBoxPostReboot -PreparedOnBoot $prepared -CurrentBoot $boot -HyperVRunning $true
+    $resumeEvidence = @{task='ArcBox-PostReboot'; principal='SYSTEM'; workerInstance=$worker.instance;
+        preparedBoot=$prepared; state='entry-verified'}
+    Write-ArcBoxJournal post-reboot INFO 'Verified SYSTEM startup task and a boot later than Bootstrap preparation.' `
+        -Operation 'Verify SYSTEM continuation entry' -Detail $resumeEvidence -Durable -DetailedOnly
     try {
         $hyperVStep = Get-ArcBoxHyperVStep -Work $work -Boot $boot -Resume $true
+        Write-ArcBoxJournal post-reboot INFO 'Verified the Hyper-V continuation checkpoint for this boot.' `
+            -Operation 'Verify SYSTEM continuation checkpoint' -Durable -DetailedOnly -Detail @{
+                task='ArcBox-PostReboot'; principal='SYSTEM'; workerInstance=$worker.instance; preparedBoot=$prepared;
+                state='checkpoint-verified'; next=$hyperVStep
+            }
         if ($hyperVStep -eq 'install') {
             Install-ArcBoxHyperV -Work $work -Boot $boot
             Write-ArcBoxHostEvent features ok
