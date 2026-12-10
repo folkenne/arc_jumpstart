@@ -48,6 +48,7 @@ import re
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 
 def read(args, seconds):
@@ -127,6 +128,34 @@ def label(value):
     return "".join(char for char in value if char.isprintable())[:120] or "Unavailable"
 
 
+def maintenance_fields(path=Path("/var/lib/arcbox-maintenance/status.json"),
+                       reboot=Path("/run/reboot-required"), now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    pending = "Pending" if reboot.exists() else "Not reported"
+    try:
+        with path.open("rb") as source:
+            status = json.loads(source.read(4096))
+        if status.get("result") not in ("completed", "failed"):
+            raise ValueError("Unrecognized maintenance result")
+        last = status.get("lastSuccessUtc")
+        stamp = utc_heartbeat(last)
+        attempt = utc_heartbeat(status.get("lastAttemptUtc"))
+        if not attempt:
+            raise ValueError("Missing maintenance observation time")
+        result = (f"Check completed at {attempt}" if status["result"] == "completed"
+                  else f"Check failed at {attempt}; next scheduled check will retry")
+        if not stamp:
+            return "Not recorded", result, pending
+        observed = dt.datetime.fromisoformat(last.replace("Z", "+00:00"))
+        if observed > now:
+            raise ValueError("Invalid maintenance observation time")
+        if now - observed > dt.timedelta(hours=36):
+            stamp += " (stale)"
+        return stamp, result, pending
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "Not recorded", "No verified maintenance state", pending
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--welcome"]:
         release = "Unavailable"
@@ -142,6 +171,10 @@ if __name__ == "__main__":
     for name, value in (("Arc agent", f"{installation} · {service}"), ("Arc connection", connection),
                         ("Last Arc heartbeat", heartbeat)):
         print(f"{name:<19}{value}")
+    if sys.argv[1:] == ["--welcome"]:
+        last, result, pending = maintenance_fields()
+        for name, value in (("Last Ubuntu update", last), ("Ubuntu maintenance", result), ("Reboot required", pending)):
+            print(f"{name:<19}{value}")
 PY
 then
     exit 0

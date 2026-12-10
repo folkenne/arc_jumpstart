@@ -355,6 +355,19 @@ function Write-ArcBoxJournal {
         if ($Detail -is [Collections.IDictionary] -and $Detail.messageDisposition -ceq 'Allowlisted' -and $Detail.message) {
             $records[$advancedName] += "  Diagnostic: $($Detail.message)$nl"
         }
+        if ($j.script -ceq 'ArcServersLogonScript.ps1' -and
+            ($Operation -or $Milestone -or $Severity -ne 'INFO')) {
+            # This operator view contains catalog text and allowlisted targets, not the console stream.
+            $step = if ($label) { $label } else { $objective }
+            $target = if ($Detail -is [Collections.IDictionary] -and
+                $Detail.target -cmatch '\A(?:ArcBox-[A-Za-z0-9-]{1,32}|Azure CLI|Azure PowerShell|ssh|log-analytics-solution|connectedmachine|monitor-control-service)\z') {
+                " | $($Detail.target)"
+            } else { '' }
+            $duration = if ($null -ne $ElapsedMs) { "$ElapsedMs ms" } else { 'not measured' }
+            $records['ArcServersLogonScript.log'] =
+                "$(Format-ArcBoxJournalUtc $at) | $step$target | $state | Duration: $duration$nl" +
+                "  Admin: $readableName | Sequence $sequence | Event $id | Attempt $($j.attempt)$nl"
+        }
         $workshopPath = Join-Path $j.root 'WorkshopDeployment.log'
         if (-not $DetailedOnly -and ($Milestone -or ($Severity -eq 'ERROR' -and -not $propagated))) {
             $followup = if ($Severity -eq 'ERROR' -or ($Severity -eq 'WARNING' -and $Failure -and -not $propagated)) {
@@ -916,12 +929,15 @@ function Invoke-ArcBoxGuestInstaller {
     param([string]$Name, [string]$Stage, [scriptblock]$Action, [string]$Transport, [string]$GuestLog,
         [scriptblock]$ReadStatus, [switch]$NonBlocking,
         [ValidateSet('ArcBox-Win2K25','ArcBox-Ubuntu-01')][string]$Guest,
-        [string]$Group, [string]$Subscription, [string]$Tenant, [hashtable]$RegistrationLinks)
-    $watch = [Diagnostics.Stopwatch]::StartNew()
+        [string]$Group, [string]$Subscription, [string]$Tenant, [hashtable]$RegistrationLinks,
+        [Diagnostics.Stopwatch]$DispatchedWatch)
+    $watch = if ($DispatchedWatch) { $DispatchedWatch } else { [Diagnostics.Stopwatch]::StartNew() }
     $detail = [ordered]@{transport=$Transport; guestLog=$GuestLog; protocol='arcbox-installer-v1'; outcome='dispatch'; registration='Not observed'}
     if ($NonBlocking) { $detail.nonBlocking = $true }
     if ($Guest) { $detail.target = $Guest }
-    Write-ArcBoxJournal $Stage INFO "Requesting $Name over $Transport. Guest execution is not yet confirmed." -Owner $Name -Detail $detail
+    if (!$DispatchedWatch) {
+        Write-ArcBoxJournal $Stage INFO "Requesting $Name over $Transport. Guest execution is not yet confirmed." -Owner $Name -Detail $detail
+    }
     $last = 'Invocation requested. The installer did not return a verified status.'
     $windowsHelper = $Name -ceq 'installArcAgent.ps1'
     $registrationError = $null
@@ -1495,7 +1511,7 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = '89bbdd1721decb131318a4c499bfdef6c8f064b1429618f7856d81e3fa79b8ae'
+            Sha256 = 'f7020e147bd40bc4b0877ea43b4b3e17026db331c04b8c222664758cffbbfbd0'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
@@ -1503,11 +1519,11 @@ function Get-ArcBoxScriptPins {
         }
         'arcbox_apt.py' = @{
             Uri = "${TemplateBaseUrl}artifacts/arcbox_apt.py"
-            Sha256 = '33cfb095795c2ac3180320c7d78389222be2e472dbb298082bbb2d79d53ab5ff'
+            Sha256 = '2467c3d79871aa06170c3ea580117828b37ca39caab9fc97d094f1e22aa74822'
         }
         'ArcBox.LinuxShell.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LinuxShell.sh"
-            Sha256 = '95f97685dcf3993f3847357b7e449218090b5baf78a4802c379a6122ca268036'
+            Sha256 = '1b0eb70ca014aa20c016ea16aca5475b2f393a1faf724b7101011a64e6fc0cb8'
         }
         'testDefenderForSQL.ps1' = @{
             Uri = "${upstream}testDefenderForSQL.ps1"
@@ -2348,13 +2364,57 @@ function Get-ArcBoxLinuxAddress {
     Stop-ArcBoxHostStep guest-access "$Name is not SSH-ready: $signal."
 }
 
+function Copy-ArcBoxLinuxWorkerPublicKey {
+    param([string]$Name,[string]$PublicKey,
+        [ValidatePattern('\A[a-z_][a-z0-9_-]{0,31}\z')][string]$User)
+    $source = Get-Item -LiteralPath $PublicKey -Force -ErrorAction Stop
+    if ($source.Name -cne 'id_ed25519.pub' -or $source.PSIsContainer -or
+        ($source.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $source.Length -lt 50 -or $source.Length -gt 4096) {
+        throw 'Expected the generated Linux worker public key.'
+    }
+    $stage = Join-Path $source.DirectoryName ('fcopy-' + [guid]::NewGuid().ToString('N'))
+    $stagedKey = Join-Path $stage 'authorized_keys2'
+    [void][IO.Directory]::CreateDirectory($stage)
+    try {
+        Protect-ArcBoxDirectory $stage
+        [IO.File]::Copy($source.FullName,$stagedKey,$false)
+        # Linux HV_FCOPY appends the source basename to the destination directory.
+        Copy-VMFile -VMName $Name -SourcePath $stagedKey -DestinationPath "/home/$User/.ssh" `
+            -FileSource Host -ErrorAction Stop
+    } finally {
+        [IO.File]::Delete($stagedKey)
+        [IO.Directory]::Delete($stage,$false)
+    }
+}
+
+function Get-ArcBoxLinuxKnownHost {
+    param([string]$Name,[string]$Address,[string]$Path)
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return }
+    if ($item -isnot [IO.FileInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or $item.Length -gt 200) {
+        Stop-ArcBoxHostStep guest-access "Invalid SSH known_hosts file for $Name."
+    }
+    $pattern = '\A' + [regex]::Escape($Address) + ' ssh-ed25519 (?<key>[A-Za-z0-9+/]{68})\z'
+    if ([IO.File]::ReadAllText($Path).TrimEnd("`r","`n") -cnotmatch $pattern) {
+        Stop-ArcBoxHostStep guest-access "SSH known_hosts does not match the validated address for $Name."
+    }
+    $key = $Matches.key
+    $wire = [Convert]::FromBase64String($key)
+    if ($wire.Length -ne 51 -or [Convert]::ToHexString($wire[0..18]) -cne '0000000B7373682D6564323535313900000020') {
+        Stop-ArcBoxHostStep guest-access "Invalid ED25519 host key in known_hosts for $Name."
+    }
+    $key
+}
+
 function New-ArcBoxLinuxSshOptions {
     param([string]$Name, [string]$Address, [string]$PrivateKey)
+    $PSNativeCommandUseErrorActionPreference = $false
     $dir = Split-Path -Parent $PrivateKey
     $pin = Join-Path $dir "$Name-known_hosts"
     $empty = Join-Path $dir 'empty-ssh-config'
+    $knownKey = Get-ArcBoxLinuxKnownHost $Name $Address $pin
+    $firstCheck = if ($knownKey) { 'yes' } else { 'accept-new' }
     $options = @{
-        StrictHostKeyChecking = $(if (Test-Path -LiteralPath $pin) { 'yes' } else { 'accept-new' })
         UserKnownHostsFile = $pin; GlobalKnownHostsFile = $empty; HashKnownHosts = 'no'
         HostKeyAlgorithms = 'ssh-ed25519'; IdentitiesOnly = 'yes'; BatchMode = 'yes'
         UpdateHostKeys = 'no'; ConnectTimeout = '10'; PasswordAuthentication = 'no'; KbdInteractiveAuthentication = 'no'
@@ -2363,23 +2423,19 @@ function New-ArcBoxLinuxSshOptions {
         '-o'; "$($option.Key)=$($option.Value)"
     })
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    # The caller binds the first connection to the guest's unique DHCP address and Hyper-V NIC.
-    $observed = @(& $ssh @argsList "jumpstart@$Address" 'printf ARCBOX_SSH_READY')
-    if ($LASTEXITCODE -ne 0 -or $observed.Count -ne 1 -or $observed[0] -cne 'ARCBOX_SSH_READY' -or
-        !(Test-Path -LiteralPath $pin -PathType Leaf)) {
-        Stop-ArcBoxHostStep guest-access "SSH key authentication did not succeed for $Name."
+    $observed = @(& $ssh -o "StrictHostKeyChecking=$firstCheck" @argsList "jumpstart@$Address" 'printf ARCBOX_SSH_READY')
+    if ($LASTEXITCODE -ne 0 -or $observed.Count -ne 1 -or $observed[0] -cne 'ARCBOX_SSH_READY') {
+        Stop-ArcBoxHostStep guest-access "SSH host verification or public-key authentication did not succeed for $Name."
     }
-    $expectedPin = '\A' + [regex]::Escape($Address) + ' ssh-ed25519 [A-Za-z0-9+/]{60,100}={0,2}\z'
-    if ([IO.File]::ReadAllText($pin).Trim() -cnotmatch $expectedPin) {
-        Stop-ArcBoxHostStep guest-access "SSH host key evidence does not match the verified address for $Name."
+    # OpenSSH can record the host key before user authentication; never remove a recorded key on failure.
+    $recordedKey = Get-ArcBoxLinuxKnownHost $Name $Address $pin
+    if (!$recordedKey -or ($knownKey -and $knownKey -cne $recordedKey)) {
+        Stop-ArcBoxHostStep guest-access "SSH host key was not retained unchanged for $Name."
     }
-    $options.StrictHostKeyChecking = 'yes'
-    $argsList = @('-F', $empty, '-i', $PrivateKey) + @(foreach ($option in $options.GetEnumerator()) {
-        '-o'; "$($option.Key)=$($option.Value)"
-    })
     $imds = 'curl --noproxy ''*'' -sS --connect-timeout 3 --max-time 5 -H Metadata:true http://169.254.169.254/metadata/instance?api-version=2021-02-01 -o /dev/null 2>/dev/null; code=$?; test $code -eq 7 || test $code -eq 28'
-    & $ssh @argsList "jumpstart@$Address" $imds
+    & $ssh -o 'StrictHostKeyChecking=yes' @argsList "jumpstart@$Address" $imds
     if ($LASTEXITCODE -ne 0) { Stop-ArcBoxHostStep guest-access "IMDS isolation was not proved for $Name." }
+    $options.StrictHostKeyChecking = 'yes'
     $options
 }
 
@@ -2415,55 +2471,36 @@ function Get-ArcBoxGuestArcResource {
     $item
 }
 
-function Wait-ArcBoxBaselineRegistration {
-    param([string]$Group, [string]$Subscription, [datetimeoffset]$NotBefore, [hashtable]$Attempts,
-        [ValidateRange(1,600)][int]$TimeoutSeconds = 600, [hashtable]$RegistrationLinks)
-    $pending = @{}
-    $connected = @{}
-    $failures = @{}
-    foreach ($guest in 'ArcBox-Win2K25','ArcBox-Ubuntu-01') {
-        if (-not $Attempts.ContainsKey($guest)) { throw "Missing Arc attempt result for $guest." }
-        if ($Attempts[$guest]) { $failures[$guest] = $Attempts[$guest]; continue }
-        $pending[$guest] = "/subscriptions/$Subscription/resourceGroups/$Group/providers/Microsoft.HybridCompute/machines/$guest"
-    }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($pending.Count) {
-        foreach ($guest in @($pending.Keys | Sort-Object)) {
-            $id = $pending[$guest]
-            $reportedStatus = 'Not observed'
-            try {
-                $item = Get-ArcBoxGuestArcResource $id $NotBefore
-                if ($item -and $item.properties.status -cin 'Connected','Disconnected','Expired','Error') {
-                    $reportedStatus = $item.properties.status
-                }
-                if ($reportedStatus -cne 'Connected') {
-                    if ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) { continue }
-                    Stop-ArcBoxHostStep arc-inventory 'The expected Arc resource was not verified Connected before the inventory deadline.'
-                }
-                $version = Get-ArcBoxVersionToken $item.properties.agentVersion
-                $evidence = if ($version) { "Azure-reported installed version: $version." } else { 'Installed version not observed.' }
-                Write-ArcBoxJournal arc-connect INFO "$guest Azure Connected Machine agent: Azure resource verified Connected. $evidence" `
-                    -Milestone -LocalPortalUrl $(if ($null -eq $RegistrationLinks -or -not $RegistrationLinks[$guest]) {
-                        "https://portal.azure.com/#/resource$($item.id)"
-                    })
-                $connected[$guest] = $id
-            } catch {
-                $failures[$guest] = $_
-                Write-ArcBoxJournal arc-connect WARNING "${guest}: Azure Arc connection was not verified." -Failure $_ -Milestone -Durable `
-                    -ElapsedMs $clock.ElapsedMilliseconds `
-                    -Detail @{target=$guest; outcome='connection-unverified'; observedStatus=$reportedStatus; nonBlocking=$true} `
-                    -LastConfirmed 'The registration command returned successfully; Azure connection was not verified.' `
-                    -LabImpact 'Arc exercises for this guest are not ready; other lab setup can continue.' `
-                    -NextCheck 'Check the referenced administrator event and compare the local agent state with Azure inventory.'
-            }
-            $pending.Remove($guest)
+function Read-ArcBoxGuestArcInventory {
+    param([string]$Guest, [string]$Group, [string]$Subscription, [datetimeoffset]$NotBefore,
+        [Diagnostics.Stopwatch]$Clock, [hashtable]$RegistrationLinks)
+    $id = "/subscriptions/$Subscription/resourceGroups/$Group/providers/Microsoft.HybridCompute/machines/$Guest"
+    $reportedStatus = 'Not observed'
+    try {
+        $item = Get-ArcBoxGuestArcResource $id $NotBefore
+        if ($item -and $item.properties.status -cin 'Connected','Disconnected','Expired','Error') {
+            $reportedStatus = $item.properties.status
         }
-        if ($pending.Count) {
-            $remaining = $TimeoutSeconds - $clock.Elapsed.TotalSeconds
-            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int](1000 * [Math]::Min(10, $remaining))) }
+        if ($reportedStatus -cne 'Connected') {
+            if ($Clock.Elapsed.TotalSeconds -lt 600) { return }
+            Stop-ArcBoxHostStep arc-inventory 'The expected Arc resource was not verified Connected before the inventory deadline.'
         }
+        $version = Get-ArcBoxVersionToken $item.properties.agentVersion
+        $evidence = if ($version) { "Azure-reported installed version: $version." } else { 'Installed version not observed.' }
+        Write-ArcBoxJournal arc-connect INFO "$Guest Azure Connected Machine agent: Azure resource verified Connected. $evidence" `
+            -Milestone -LocalPortalUrl $(if ($null -eq $RegistrationLinks -or -not $RegistrationLinks[$Guest]) {
+                "https://portal.azure.com/#/resource$($item.id)"
+            })
+        @{Id=$id}
+    } catch {
+        Write-ArcBoxJournal arc-connect WARNING "${Guest}: Azure Arc connection was not verified." -Failure $_ -Milestone -Durable `
+            -ElapsedMs $Clock.ElapsedMilliseconds `
+            -Detail @{target=$Guest; outcome='connection-unverified'; observedStatus=$reportedStatus; nonBlocking=$true} `
+            -LastConfirmed 'The registration command returned successfully; Azure connection was not verified.' `
+            -LabImpact 'Arc exercises for this guest are not ready; other lab setup can continue.' `
+            -NextCheck 'Check the referenced administrator event and compare the local agent state with Azure inventory.'
+        @{Failure=$_}
     }
-    @{Connected=$connected; Failures=$failures}
 }
 
 function Invoke-ArcBoxAz {

@@ -331,6 +331,30 @@ Write-Host "Fetching Artifacts for All Flavors"
 Invoke-ArcBoxOperation artifacts 'Download lab wallpaper' 'arcbox_wallpaper_dark.png' {
     Invoke-WebRequest 'https://raw.githubusercontent.com/azure/arc_jumpstart_docs/main/img/wallpaper/arcbox_wallpaper_dark.png' -OutFile $Env:ArcBoxDir\wallpaper.png
 }
+$testsDir = Join-Path $Env:ArcBoxDir 'Tests'
+try {
+    Invoke-ArcBoxOperation artifacts 'Prepare the lab desktop assets' 'ArcBox-Client' {
+        $statusDir = Join-Path $Env:ArcBoxDir 'Status'
+        foreach ($directory in $testsDir,$statusDir) {
+            New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            Protect-ArcBoxDirectory -Path $directory -LabRead
+        }
+        Set-Content -LiteralPath (Join-Path $statusDir 'DeploymentStatus.txt') -Encoding ASCII -ErrorAction Stop `
+            -Value 'LevelUp desktop tests: not run. This does not indicate that the workshop is ready.'
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $wallpaper = [Drawing.Image]::FromFile((Join-Path $Env:ArcBoxDir 'wallpaper.png'))
+        try { $wallpaper.Save((Join-Path $Env:ArcBoxDir 'wallpaper.bmp'), [Drawing.Imaging.ImageFormat]::Bmp) }
+        finally { $wallpaper.Dispose() }
+        Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo.bgi' (Join-Path $testsDir 'arcbox-bginfo.bgi')
+        Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo-levelup.bgi' (Join-Path $testsDir 'arcbox-bginfo-levelup.bgi')
+        Save-ArcBoxBootstrapArtifact 'tests/arcbox-desktop.tests.ps1' (Join-Path $testsDir 'arcbox-desktop.tests.ps1')
+        foreach ($name in 'arcbox-tests-succeeded.txt','arcbox-tests-failed.txt') {
+            Set-Content -LiteralPath (Join-Path $testsDir $name) -Value 'Not run' -Encoding ASCII -ErrorAction Stop
+        }
+    }
+} catch {
+    Write-ArcBoxJournal artifacts WARNING 'Desktop assets did not finish preparing. Unattended provisioning continues.' -Failure $_ -Milestone
+}
 Save-ArcBoxBootstrapArtifact 'MonitorWorkbookLogonScript.ps1' (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
 Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbook.parameters.json' "$Env:ArcBoxDir\mgmtMonitorWorkbook.parameters.json"
 Save-ArcBoxBootstrapArtifact 'monitoring/arc-inventory-workbook.json' "$Env:ArcBoxDir\arc-inventory-workbook.json"
@@ -439,16 +463,62 @@ namespace ArcBox {
         }
     }
 } finally {
-    Import-Module Azure.Arc.Jumpstart.Common -ErrorAction Stop
-    Set-JSDesktopBackground -ImagePath C:\ArcBox\wallpaper.bmp
+    & {
+        $status = 'C:\ArcBox\Status\DeploymentStatus.txt'
+        if (Test-Path -LiteralPath $status -PathType Leaf) {
+            $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+            if ($desktop -and (Test-Path -LiteralPath $desktop -PathType Container)) {
+                $linkPath = Join-Path $desktop 'ArcBox Status.lnk'
+                if (!(Test-Path -LiteralPath $linkPath)) {
+                    $shell = New-Object -ComObject WScript.Shell
+                    $link = $shell.CreateShortcut($linkPath)
+                    $link.TargetPath = $status
+                    $link.Save()
+                }
+            }
+        }
+        $bmp = 'C:\ArcBox\wallpaper.bmp'
+        if (!(Test-Path -LiteralPath $bmp -PathType Leaf)) { return }
+        $tests = 'C:\ArcBox\Tests'
+        $profile = Join-Path $tests 'arcbox-bginfo-levelup.bgi'
+        $bginfo = Join-Path $env:ProgramFiles 'ArcBoxTools\Bginfo64.exe'
+        $display = Join-Path $env:LOCALAPPDATA 'ArcBox-Presentation'
+        $stamp = Join-Path $display 'applied.txt'
+        $background = (Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop' -Name Wallpaper -ErrorAction SilentlyContinue).Wallpaper
+        $inputs = @($bmp)
+        $fields = @(Join-Path $tests 'arcbox-tests-succeeded.txt'; Join-Path $tests 'arcbox-tests-failed.txt')
+        $overlayReady = (Test-Path -LiteralPath $bginfo -PathType Leaf) -and (Test-Path -LiteralPath $profile -PathType Leaf) -and
+            @($fields | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }).Count -eq 0
+        if ($overlayReady) { $inputs += $profile, $bginfo; $inputs += $fields }
+        $digest = ((Get-FileHash -LiteralPath $inputs -Algorithm SHA256 -ErrorAction Stop).Hash -join ':')
+        $expected = if ($overlayReady) { Join-Path $env:TEMP 'BGInfo.bmp' } else { $bmp }
+        if ($background -ieq $expected -and (Test-Path -LiteralPath $expected -PathType Leaf) -and
+            (Test-Path -LiteralPath $stamp -PathType Leaf) -and
+            (Get-Content -LiteralPath $stamp -Raw).Trim() -ceq $digest) { return }
+        Import-Module Azure.Arc.Jumpstart.Common -ErrorAction Stop
+        Set-JSDesktopBackground -ImagePath $bmp
+        if ($overlayReady) {
+            $render = Start-Process -FilePath $bginfo -ArgumentList @($profile, '/timer:0', '/nolicprompt', '/silent') -PassThru
+            if (!$render.WaitForExit(20000) -or $render.ExitCode -ne 0) { throw 'BGInfo did not complete successfully.' }
+            if (!(Test-Path -LiteralPath $expected -PathType Leaf)) { throw 'BGInfo did not produce the configured wallpaper.' }
+        }
+        New-Item -Path $display -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath $stamp -Value $digest -Encoding ASCII -ErrorAction Stop
+    }
 }
 '@
 $desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
 $desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload"
 Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' {
+    $signIn = New-ScheduledTaskTrigger -AtLogOn -User $labUser
+    # A finite second trigger catches the arrival of BGInfo and test results in an already-open session.
+    $refresh = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 5)
     Register-ScheduledTask -TaskName 'ArcBox-Presentation' -TaskPath '\' `
         -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive) `
-        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $labUser) -Action $desktop -ErrorAction Stop | Out-Null
+        -Trigger @($signIn,$refresh) -Action $desktop `
+        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)) `
+        -ErrorAction Stop | Out-Null
 }
 Write-ArcBoxJournal tasks INFO 'Student presentation task registered. It has not run; it waits for student sign-in and is not part of unattended readiness.'
 Write-ArcBoxHostEvent tasks ok

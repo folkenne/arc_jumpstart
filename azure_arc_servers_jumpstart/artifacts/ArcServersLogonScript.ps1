@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$SqlHelperPath,
     [Parameter(Mandatory)][string]$SqlHelperSha256,
-    [Parameter(Mandatory)][pscredential]$WindowsCredential
+    [Parameter(Mandatory)][pscredential]$WindowsCredential,
+    [Parameter(Mandatory)][scriptblock]$PrepareWorkbook
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -28,14 +29,15 @@ $vmInsightsDCR = $env:vmInsightsDCR
 # Moved VHD storage account details here to keep only in place to prevent duplicates.
 $vhdSourceFolder = "https://jumpstartprodsg.blob.core.windows.net/arcbox/vbd/"
 
-# Archive exising log file and crate new one
+# Preserve the preceding operator log. The journal helper writes this attempt's summary.
 $logFilePath = "$Env:ArcBoxLogsDir\ArcServersLogonScript.log"
 if ([System.IO.File]::Exists($logFilePath)) {
-    $archivefile = "$Env:ArcBoxLogsDir\ArcServersLogonScript-" + (Get-Date -Format "yyyyMMddHHmmss")
-    Rename-Item -Path $logFilePath -NewName $archivefile -Force
+    $archivefile = 'ArcServersLogonScript-' + [datetime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ') + '.log'
+    Rename-Item -LiteralPath $logFilePath -NewName $archivefile -ErrorAction Stop
 }
 
-Start-Transcript -Path $logFilePath -Append | Out-Null
+$pendingGuests = @{}
+$guestSessions = @{}
 try {
 
 ################################################
@@ -150,12 +152,6 @@ if ($Env:sqlServerEdition -eq "Standard") {
 elseif ($Env:sqlServerEdition -eq "Enterprise") {
     $vhdImageToDownload = "VBD-ArcBox-SQL-ENT.vhdx"
 }
-
-# Create the nested VMs if not already created
-Write-Header "Create Hyper-V VMs"
-
-# Onboard nested Windows and Linux VMs to Azure Arc
-Write-Header "Fetching Nested VMs"
 
 $SQLvmvhdPath = "$Env:ArcBoxVMDir\VBD-ArcBox-SQL.vhdx"
 $SQLvmName = "ArcBox-SQL"
@@ -272,17 +268,16 @@ try {
     if (@(@($Ubuntu01VmIp, $Ubuntu02VmIp, $ProxyVmIp) | Sort-Object -Unique).Count -ne 3) {
         throw 'Ubuntu and Proxy addresses are not distinct.'
     }
-    foreach ($name in $linuxGuests) {
-        Invoke-ArcBoxOperation guest-access 'Copy Linux worker public key' $name -ParentOperationId $accessGroup.operationId -DetailedOnly -Command {
-            Copy-VMFile -VMName $name -SourcePath "$privateKey.pub" `
-                -DestinationPath "/home/$nestedLinuxUsername/.ssh/authorized_keys" -FileSource Host -CreateFullPath -Force -ErrorAction Stop
-        }
-    }
-    $sshOptions = @{}
     $addresses = [ordered]@{}
     $addresses[$Ubuntu01vmName] = $Ubuntu01VmIp
     $addresses[$Ubuntu02vmName] = $Ubuntu02VmIp
     $addresses[$ProxyvmName] = $ProxyVmIp
+    foreach ($name in $linuxGuests) {
+        Invoke-ArcBoxOperation guest-access 'Copy Linux worker public key' $name -ParentOperationId $accessGroup.operationId -DetailedOnly -Command {
+            Copy-ArcBoxLinuxWorkerPublicKey -Name $name -PublicKey "$privateKey.pub" -User $nestedLinuxUsername
+        }
+    }
+    $sshOptions = @{}
     foreach ($name in $addresses.Keys) {
         $sshOptions[$name] = Invoke-ArcBoxOperation guest-access 'Verify guest SSH access' $name -ParentOperationId $accessGroup.operationId -DetailedOnly -Command {
             New-ArcBoxLinuxSshOptions -Name $name -Address $addresses[$name] -PrivateKey $privateKey
@@ -362,23 +357,110 @@ function Write-ArcBoxGuestPackageInventory {
     Write-ArcBoxJournal packages INFO "${Guest}: $Package. $message" -DetailedOnly -Durable
 }
 
-#Installing Squid proxy on the Proxy VM
-Write-Output "Installing Squid proxy on the Proxy VM"
+$ubuntuAptHelper = Join-Path $PSScriptRoot 'arcbox_apt.py'
+$ubuntuPins = Get-ArcBoxScriptPins -TemplateBaseUrl $artifactBase
+Assert-ArcBoxPrivateScript $ubuntuAptHelper $ubuntuPins['arcbox_apt.py'].Sha256
+function Start-ArcBoxGuestLabPackage {
+    param($Session,[string]$Target,[ValidateSet('squid','net-tools')][string]$Package,[string]$ParentOperationId)
+    $stage = if ($Package -ceq 'squid') { 'proxy' } else { 'packages' }
+    $action = if ($Package -ceq 'squid') { 'Install Squid package' } else { 'Install Ubuntu package' }
+    $parent = if ($ParentOperationId) { @{ParentOperationId=$ParentOperationId} } else { @{} }
+    $operation = Start-ArcBoxOperation $stage $action $Target -DetailedOnly @parent
+    try {
+        Send-ArcBoxLinuxFile -Session $Session -Path $ubuntuAptHelper -Destination '/var/lib/arcbox-provisioning/arcbox_apt.py' -Mode '0600'
+        $job = Invoke-Command -Session $Session -ArgumentList $Package -AsJob -ErrorAction Stop -ScriptBlock {
+            param($Name)
+            $PSNativeCommandUseErrorActionPreference = $false
+            $lines = @(& sudo -n /usr/bin/python3 -I -B /var/lib/arcbox-provisioning/arcbox_apt.py `
+                install-lab-package /var/lib/arcbox-provisioning $Name 2>$null)
+            @{exit=$LASTEXITCODE; lines=$lines}
+        }
+        [pscustomobject]@{Phase='package'; Stage=$stage; Target=$Target; Package=$Package; Operation=$operation; Job=$job}
+    } catch {
+        Complete-ArcBoxOperation $stage $operation -Failure $_ -DetailedOnly
+        throw
+    }
+}
+
+function Receive-ArcBoxGuestJob {
+    param($Job)
+    try {
+        $result = @(Receive-Job -Job $Job -Wait -ErrorAction Stop -WarningAction SilentlyContinue -InformationAction SilentlyContinue)
+        if ($Job.State -ne 'Completed') { throw 'The guest job did not reach Completed.' }
+        $result
+    } finally {
+        if ($Job.State -in 'Completed','Failed','Stopped') { Remove-Job -Job $Job -ErrorAction Stop }
+    }
+}
+
+function Complete-ArcBoxGuestLabPackage {
+    param($Branch)
+    $Target = $Branch.Target
+    $Package = $Branch.Package
+    try {
+        $result = @(Receive-ArcBoxGuestJob $Branch.Job)
+        if ($result.Count -ne 1 -or $result[0].exit -isnot [int]) {
+            throw 'Expected one terminal APT result for this guest.'
+        }
+        $receipt = $result[0]
+        $ref = @($receipt.lines | Where-Object { $_ -is [string] -and $_ -cmatch '\AArcBoxAptCapture:package\.[A-Za-z0-9]{10}\z' })
+        $marker = @($receipt.lines | Where-Object { $_ -is [string] -and $_ -clike 'ArcBoxAptWait:v1:*' })
+        $wait = if ($marker.Count -eq 1) { ConvertFrom-ArcBoxAptWait $marker[0] $Target $receipt.exit }
+        if ($wait) {
+            Write-ArcBoxJournal packages INFO "$Target APT lock observation recorded." -Detail $wait -DetailedOnly -Durable
+        }
+        if ($receipt.exit -ne 0 -or $ref.Count -ne 1) {
+            $capture = if ($ref.Count -eq 1) { $ref[0] } else { 'unverified' }
+            Write-ArcBoxJournal $Branch.Stage INFO "$Target APT failure receipt recorded." `
+                -Detail @{target=$Target; nativeExit=$receipt.exit; captureRef=($capture -replace '^ArcBoxAptCapture:', '')} -DetailedOnly -Durable
+            $failure = [InvalidOperationException]::new("APT $Package failed on $Target (exit $($receipt.exit)); private diagnostic: $capture.")
+            $failure.Data['ArcBoxNativeExit'] = $receipt.exit
+            if ($receipt.exit -eq 124) { $failure.Data['ArcBoxReason'] = 'apt-lock-timeout' }
+            throw $failure
+        }
+        Complete-ArcBoxOperation $Branch.Stage $Branch.Operation -DetailedOnly
+    } catch {
+        Complete-ArcBoxOperation $Branch.Stage $Branch.Operation -Failure $_ -DetailedOnly
+        throw
+    }
+}
+
+$packageFailures = @{}
+$proxyGroup = $null
+foreach ($guest in @(
+    @{Name=$ProxyvmName; Address=$ProxyVmIp; Options=$proxySsh; Package='squid'},
+    @{Name=$Ubuntu01vmName; Address=$Ubuntu01VmIp; Options=$ubuntu01Ssh; Package='net-tools'},
+    @{Name=$Ubuntu02vmName; Address=$Ubuntu02VmIp; Options=$ubuntu02Ssh; Package='net-tools'}
+)) {
+    try {
+        $session = New-PSSession -HostName $guest.Address -KeyFilePath $privateKey -UserName $nestedLinuxUsername -Options $guest.Options -ErrorAction Stop
+        $guestSessions[$guest.Name] = $session
+        $proxyParent = $null
+        if ($guest.Package -ceq 'squid') {
+            Write-ArcBoxHostEvent proxy start
+            $proxyGroup = Start-ArcBoxOperation proxy 'Prepare the lab proxy' $ProxyvmName -DetailedOnly
+            $proxyParent = $proxyGroup.operationId
+        }
+        $pendingGuests[$guest.Name] = Start-ArcBoxGuestLabPackage $session $guest.Name $guest.Package $proxyParent
+    } catch {
+        $packageFailures[$guest.Name] = $_
+        Write-ArcBoxJournal packages ERROR "$($guest.Name): package dispatch failed; other guests continue." `
+            -Failure $_ -Operation 'Dispatch guest APT' -Durable
+        if ($guest.Package -ceq 'squid' -and $proxyGroup) {
+            Complete-ArcBoxOperation proxy $proxyGroup -Failure $_ -DetailedOnly
+            Write-ArcBoxHostEvent proxy failed proxy-config -Failure $_
+        }
+    }
+}
 
 # Load the baseline allowlist; the student still adds the Gateway URL and restarts Squid.
-Write-ArcBoxHostEvent proxy start
-$proxyGroup = Start-ArcBoxOperation proxy 'Prepare the lab proxy' $ProxyvmName -DetailedOnly
-try {
-    $ProxySessions = New-PSSession -HostName $ProxyVmIp -KeyFilePath $privateKey -UserName $nestedLinuxUsername -Options $proxySsh -ErrorAction Stop
-    Invoke-ArcBoxOperation proxy 'Install Squid package' $ProxyvmName -ParentOperationId $proxyGroup.operationId -DetailedOnly -Command {
+function Complete-ArcBoxProxySetup {
+    param($ProxySessions)
+    Invoke-ArcBoxOperation proxy 'Set proxy hostname' $ProxyvmName -ParentOperationId $proxyGroup.operationId -DetailedOnly -Command {
       Invoke-Command -Session $ProxySessions -ErrorAction Stop -ScriptBlock {
         $PSNativeCommandUseErrorActionPreference = $false
         $null = sudo -n hostnamectl set-hostname proxy 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Could not set the proxy hostname (exit $LASTEXITCODE)." }
-        $null = sudo -n apt-get -o Acquire::Retries=2 update 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "Proxy apt-get update failed (exit $LASTEXITCODE)." }
-        $null = sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --yes squid 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "Squid package installation failed (exit $LASTEXITCODE)." }
       }
     }
     Write-ArcBoxGuestPackageInventory $ProxySessions Proxy squid
@@ -408,46 +490,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Squid is not active.' }
       }
     }
-} catch {
-    Complete-ArcBoxOperation proxy $proxyGroup -Failure $_ -DetailedOnly
-    Write-ArcBoxHostEvent proxy failed proxy-config
-    throw
+    Complete-ArcBoxOperation proxy $proxyGroup -DetailedOnly
+    Write-ArcBoxHostEvent proxy ok
+    Write-ArcBoxJournal proxy INFO 'Proxy: Squid accepted the lab baseline configuration and is active. The lab allowlist changes are a separate student step.' -Milestone -Durable
 }
-Complete-ArcBoxOperation proxy $proxyGroup -DetailedOnly
-Write-ArcBoxHostEvent proxy ok
-Write-ArcBoxJournal proxy INFO 'Proxy: Squid accepted the lab baseline configuration and is active. The lab allowlist changes are a separate student step.' -Milestone -Durable
-#Remove-PSSession -Session $ProxySessions
-
-#Install net-tools for ifconfig usage and python 3.10 for hybrid worker on Ubuntu-01 and Ubuntu-02
-Write-ArcBoxJournal guest-access INFO 'Opening the Ubuntu-01 SSH session; the Arc installer has not been requested.'
-try {
-    $Ubuntu1Session = New-PSSession -HostName $Ubuntu01VmIp -KeyFilePath $privateKey -UserName $nestedLinuxUsername -Options $ubuntu01Ssh -ErrorAction Stop
-} catch {
-    Write-ArcBoxJournal guest-access ERROR 'Ubuntu-01 SSH did not open. The Arc installer was not invoked; check VM readiness, its address and SSH service.' `
-        -Failure $_ -Operation 'Open Ubuntu-01 SSH session' -LastConfirmed 'No installer dispatch; no installer log was expected.'
-    throw 'Ubuntu-01 SSH did not open. Check the client administrator log.'
-}
-Write-ArcBoxJournal guest-access INFO 'Ubuntu-01 SSH opened. This confirms session access, not an Arc connection.'
-Invoke-JSSudoCommand -Session $Ubuntu1Session -Command "sudo apt-get update"
-Invoke-JSSudoCommand -Session $Ubuntu1Session -Command "sudo apt install net-tools -y"
-Write-ArcBoxGuestPackageInventory $Ubuntu1Session 'Ubuntu-01' net-tools
-# Invoke-JSSudoCommand -Session $Ubuntu1Session -Command "sudo apt install python3.10 -y"
-# Invoke-JSSudoCommand -Session $Ubuntu1Session -Command "sudo update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 110"
-# Invoke-JSSudoCommand -Session $Ubuntu1Session -Command "sudo update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 120"
-# Automatically set Python 3.10 as the default
-# Invoke-JSSudoCommand -Session $Ubuntu1Session -Command "sudo update-alternatives --set python3 /usr/bin/python3.10"
-#Remove-PSSession -Session $Ubuntu1Session
-
-$Ubuntu2Session = New-PSSession -HostName $Ubuntu02VmIp -KeyFilePath $privateKey -UserName $nestedLinuxUsername -Options $ubuntu02Ssh
-Invoke-JSSudoCommand -Session $Ubuntu2Session -Command "sudo apt-get update"
-Invoke-JSSudoCommand -Session $Ubuntu2Session -Command "sudo apt install net-tools -y"
-Write-ArcBoxGuestPackageInventory $Ubuntu2Session 'Ubuntu-02' net-tools
-# Invoke-JSSudoCommand -Session $Ubuntu2Session -Command "sudo apt install python3.10 -y"
-# Invoke-JSSudoCommand -Session $Ubuntu2Session -Command "sudo update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 110"
-# Invoke-JSSudoCommand -Session $Ubuntu2Session -Command "sudo update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 120"
-# Automatically set Python 3.10 as the default
-# Invoke-JSSudoCommand -Session $Ubuntu2Session -Command "sudo update-alternatives --set python3 /usr/bin/python3.10"
-#Remove-PSSession -Session $Ubuntu2Session
 
 $shellPayload = Join-Path $PSScriptRoot 'ArcBox.LinuxShell.sh'
 $shellOperation = Start-ArcBoxOperation 'guest-access' 'Stage Ubuntu lab shell enhancement' 'ArcBox.LinuxShell.sh' -DetailedOnly
@@ -460,18 +506,25 @@ try {
 }
 if ($shellStaged) {
     Complete-ArcBoxOperation 'guest-access' $shellOperation -DetailedOnly
-    foreach ($ubuntu in @(@{Name=$Ubuntu01vmName; Session=$Ubuntu1Session}, @{Name=$Ubuntu02vmName; Session=$Ubuntu2Session})) {
-        $operation = Start-ArcBoxOperation 'guest-access' 'Configure the Ubuntu lab shell' $ubuntu.Name -DetailedOnly
+}
+
+function Complete-ArcBoxUbuntuSetup {
+    param([string]$Name,$Session)
+    $label = if ($Name -ceq $Ubuntu01vmName) { 'Ubuntu-01' } else { 'Ubuntu-02' }
+    Write-ArcBoxGuestPackageInventory $Session $label net-tools
+    if ($shellStaged) {
+        $operation = Start-ArcBoxOperation 'guest-access' 'Configure the Ubuntu lab shell' $Name -DetailedOnly
         try {
-            Send-ArcBoxLinuxFile -Session $ubuntu.Session -Path $shellPayload -Destination '/usr/local/bin/arc-status' -Mode '0755'
-            Invoke-Command -Session $ubuntu.Session -ErrorAction Stop -ScriptBlock {
+            Send-ArcBoxLinuxFile -Session $Session -Path $shellPayload -Destination '/usr/local/bin/arc-status' -Mode '0755'
+            Invoke-Command -Session $Session -ErrorAction Stop -ScriptBlock {
                 $PSNativeCommandUseErrorActionPreference = $true
                 & /usr/local/bin/arc-status --install-profile
             }
         } catch {
             Complete-ArcBoxOperation 'guest-access' $operation -Failure $_ -ContinueOnFailure
-            continue
+            return
         }
+
         Complete-ArcBoxOperation 'guest-access' $operation -DetailedOnly
     }
 }
@@ -486,125 +539,306 @@ $connectFilter = (Get-ArcBoxConnectOutputFilter).ToString()
 $agentStatus = Get-ArcBoxAgentStatusCommand
 Write-Output "Onboarding the nested Windows VMs as Azure Arc-enabled servers"
 
-$arcAttempts = @{}
+$arcFailures = @{}
+$arcConnected = @{}
+$pendingArcInventory = @{}
+$arcFeatures = @{Started=$false; Failures=@{}}
 $registrationLinks = @{}
-$arcAttempts[$Win2k25vmName] = Invoke-ArcBoxGuestRegistration $Win2k25vmName {
-    try {
-        $accessToken = ConvertFrom-SecureString ((Get-AzAccessToken -AsSecureString).Token) -AsPlainText
-        Invoke-ArcBoxGuestInstaller 'installArcAgent.ps1' 'Win2K25 Arc onboarding' -Transport 'PowerShell Direct' -NonBlocking -Guest $Win2k25vmName `
-        -Group $resourceGroup -Subscription $subscriptionId -Tenant $tenantId -RegistrationLinks $registrationLinks `
-        -GuestLog 'Win2K25: %ProgramFiles%\ArcBoxGuestAgent\installationlog.txt (MSI); %ProgramData%\AzureConnectedMachineAgent\Log\azcmagent.log (connect).' -Action {
-        Invoke-Command -VMName $Win2k25vmName -Credential $WindowsCredential -ErrorAction Stop -WarningAction SilentlyContinue -InformationAction SilentlyContinue -ScriptBlock {
-            & (Join-Path $using:nestedVMArcBoxDir 'installArcAgent.ps1') -AccessToken $using:accessToken `
-                -SpnTenantId $using:tenantId -SubscriptionId $using:subscriptionId -ResourceGroup $using:resourceGroup `
-                -AzureLocation $using:azureLocation -FilterSource $using:connectFilter
+function Start-ArcBoxGuestArcJob {
+    param([string]$Name)
+    $failure = Invoke-ArcBoxGuestRegistration $Name {
+        $windows = $Name -ceq $Win2k25vmName
+        if (!$windows) {
+            $ubuntuInstaller = Join-Path $PSScriptRoot 'installArcAgentUbuntu.sh'
+            Assert-ArcBoxPrivateScript $ubuntuInstaller $ubuntuPins['installArcAgentUbuntu.sh'].Sha256
+            Send-ArcBoxLinuxFile -Session $guestSessions[$Name] -Path $ubuntuInstaller `
+                -Destination '/var/lib/arcbox-provisioning/arcbox-install-agent.sh' -Mode '0600'
         }
-    } -ReadStatus {
-        Receive-ArcBoxAgentStatusJob {
-            Invoke-Command -VMName $Win2k25vmName -Credential $WindowsCredential -ScriptBlock $agentStatus -AsJob -ErrorAction Stop
-        }
-        }
-    } finally { $accessToken = $null }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Write-ArcBoxJournal arc-connect INFO "${Name}: requesting Arc installer; guest execution is not yet confirmed." -Detail @{target=$Name; outcome='dispatch'}
+        try {
+            $accessToken = ConvertFrom-SecureString ((Get-AzAccessToken -AsSecureString).Token) -AsPlainText
+            if ($windows) {
+                $job = Invoke-Command -VMName $Name -Credential $WindowsCredential -AsJob -ErrorAction Stop -ScriptBlock {
+                    & (Join-Path $using:nestedVMArcBoxDir 'installArcAgent.ps1') -AccessToken $using:accessToken `
+                        -SpnTenantId $using:tenantId -SubscriptionId $using:subscriptionId -ResourceGroup $using:resourceGroup `
+                        -AzureLocation $using:azureLocation -FilterSource $using:connectFilter
+                }
+            } else {
+                $job = Invoke-Command -Session $guestSessions[$Name] -AsJob -ErrorAction Stop `
+                    -ScriptBlock (Get-ArcBoxUbuntuInstallerCommand) -ArgumentList $accessToken, $resourceGroup, $tenantId, $azureLocation, $subscriptionId, $connectFilter, $Name
+            }
+            $pendingGuests[$Name] = @{Phase='arc'; Job=$job; Watch=$watch}
+        } finally { $accessToken = $null }
+    }
+    if ($failure) { $arcFailures[$Name] = $failure }
 }
 
-Write-Output "Onboarding the nested Linux VMs as an Azure Arc-enabled servers"
-$ubuntuInstaller = Join-Path $PSScriptRoot 'installArcAgentUbuntu.sh'
-$ubuntuAptHelper = Join-Path $PSScriptRoot 'arcbox_apt.py'
-$ubuntuPins = Get-ArcBoxScriptPins -TemplateBaseUrl $artifactBase
-Assert-ArcBoxPrivateScript $ubuntuInstaller $ubuntuPins['installArcAgentUbuntu.sh'].Sha256
-Assert-ArcBoxPrivateScript $ubuntuAptHelper $ubuntuPins['arcbox_apt.py'].Sha256
-Send-ArcBoxLinuxFile -Session $Ubuntu1Session -Path $ubuntuAptHelper `
-    -Destination '/var/lib/arcbox-provisioning/arcbox_apt.py' -Mode '0600'
-Send-ArcBoxLinuxFile -Session $Ubuntu1Session -Path $ubuntuInstaller `
-    -Destination '/var/lib/arcbox-provisioning/arcbox-install-agent.sh' -Mode '0600'
-$arcAttempts[$Ubuntu01vmName] = Invoke-ArcBoxGuestRegistration $Ubuntu01vmName {
-    try {
-        $accessToken = ConvertFrom-SecureString ((Get-AzAccessToken -AsSecureString).Token) -AsPlainText
-        Invoke-ArcBoxGuestInstaller 'installArcAgentUbuntu.sh' 'Ubuntu-01 Arc onboarding' -Transport 'SSH remoting' -NonBlocking -Guest $Ubuntu01vmName `
-        -Group $resourceGroup -Subscription $subscriptionId -Tenant $tenantId -RegistrationLinks $registrationLinks `
-        -GuestLog 'Ubuntu-01: /var/log/arcbox-install-agent.log (stage and exit); /var/opt/azcmagent/log/azcmagent.log (connect).' -Action {
-        Invoke-Command -Session $Ubuntu1Session -ErrorAction Stop -WarningAction SilentlyContinue -InformationAction SilentlyContinue `
-            -ScriptBlock (Get-ArcBoxUbuntuInstallerCommand) -ArgumentList $accessToken, $resourceGroup, $tenantId, $azureLocation, $subscriptionId, $connectFilter, $Ubuntu01vmName
-    } -ReadStatus {
-        Receive-ArcBoxAgentStatusJob {
-            Invoke-Command -Session $Ubuntu1Session -ScriptBlock $agentStatus -AsJob -ErrorAction Stop
+function Complete-ArcBoxGuestArcJob {
+    param([string]$Name,$Branch)
+    $vmTarget = $Name
+    $windows = $Name -ceq $Win2k25vmName
+    $installer = if ($windows) { 'installArcAgent.ps1' } else { 'installArcAgentUbuntu.sh' }
+    $stage = if ($windows) { 'Win2K25 Arc onboarding' } else { 'Ubuntu-01 Arc onboarding' }
+    $transport = if ($windows) { 'PowerShell Direct' } else { 'SSH remoting' }
+    $log = if ($windows) {
+        'Win2K25: %ProgramFiles%\ArcBoxGuestAgent\installationlog.txt (MSI); %ProgramData%\AzureConnectedMachineAgent\Log\azcmagent.log (connect).'
+    } else {
+        'Ubuntu-01: /var/log/arcbox-install-agent.log (stage and exit); /var/opt/azcmagent/log/azcmagent.log (connect).'
+    }
+    $failure = Invoke-ArcBoxGuestRegistration $Name {
+        Invoke-ArcBoxGuestInstaller $installer $stage -Transport $transport -NonBlocking -Guest $Name `
+            -Group $resourceGroup -Subscription $subscriptionId -Tenant $tenantId -RegistrationLinks $registrationLinks `
+            -GuestLog $log -DispatchedWatch $Branch.Watch -Action { Receive-ArcBoxGuestJob $Branch.Job } -ReadStatus {
+            Receive-ArcBoxAgentStatusJob {
+                if ($windows) {
+                    Invoke-Command -VMName $vmTarget -Credential $WindowsCredential -ScriptBlock $agentStatus -AsJob -ErrorAction Stop
+                } else {
+                    Invoke-Command -Session $guestSessions[$vmTarget] -ScriptBlock $agentStatus -AsJob -ErrorAction Stop
+                }
+            }
         }
-        }
-    } finally { $accessToken = $null }
-}
-
-#WorkshopPlus: adding DCRs and extensins for 2025 and Ubuntu-1
-Write-Host "Assigning Data collection rules to Arc-enabled machines"
-$baseline = Wait-ArcBoxBaselineRegistration -Group $resourceGroup -Subscription $subscriptionId -NotBefore $onboardingStarted `
-    -Attempts $arcAttempts -RegistrationLinks $registrationLinks
-if ($baseline.Failures.Count -eq 0) {
-    Write-ArcBoxHostEvent arc-connect ok
-} else {
-    $connectedCount = $baseline.Connected.Count
-    Write-ArcBoxJournal arc-connect WARNING "Azure Arc: $connectedCount of 2 expected guests verified Connected. Provisioning continues; affected Arc exercises require recovery." `
-        -Milestone -Durable -Detail @{outcome='incomplete'; connected=$connectedCount; expected=2}
-    foreach ($guest in ($baseline.Failures.Keys | Sort-Object)) {
-        Write-ArcBoxArcFeaturesNotReached $guest $baseline.Failures[$guest]
+    }
+    if ($failure) {
+        $arcFailures[$Name] = $failure
+    } else {
+        $pendingArcInventory[$Name] = @{Clock=[Diagnostics.Stopwatch]::StartNew(); NextRead=0}
     }
 }
-$windowsArcMachine = $baseline.Connected[$Win2k25vmName]
-$linuxArcMachine = $baseline.Connected[$Ubuntu01vmName]
-if ($baseline.Connected.Count) {
-    Write-ArcBoxHostEvent arc-features start
-    $previousErrorPreference = $ErrorActionPreference
-try {
-    # This task runs under verified PowerShell 7; fail on a rejected native CLI request.
+
+function Start-ArcBoxUbuntuMaintenance {
+    param([string]$Name,$Session)
+    $operation = Start-ArcBoxOperation packages 'Configure Ubuntu maintenance' $Name -DetailedOnly
+    try {
+        $job = Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ScriptBlock {
+            $PSNativeCommandUseErrorActionPreference = $true
+            & sudo -n /usr/bin/python3 -I -B /var/lib/arcbox-provisioning/arcbox_apt.py `
+                configure-maintenance /var/lib/arcbox-provisioning
+            & sudo -n /usr/bin/systemctl start arcbox-maintenance.service
+        }
+        $pendingGuests[$Name] = @{Phase='maintenance'; Job=$job; Operation=$operation}
+    } catch {
+        Complete-ArcBoxOperation packages $operation -Failure $_ -ContinueOnFailure
+    }
+}
+
+function Request-ArcBoxGuestArcFeatures {
+    param([string]$Name,[string]$ResourceId)
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $true
-    if ($windowsArcMachine) {
-        az monitor data-collection rule association create --name "vmInsighitsWindows" --rule-id $vmInsightsDCR --resource $windowsArcMachine --only-show-errors
-        az monitor data-collection rule association create --name "changeTrackingWindows" --rule-id $changeTrackingDCR --resource $windowsArcMachine --only-show-errors
-        az connectedmachine extension create --name AzureMonitorWindowsAgent --publisher Microsoft.Azure.Monitor --type AzureMonitorWindowsAgent --machine-name $Win2k25vmName --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade true --tags createdBy=copilot --no-wait
+    if ($Name -ceq $Win2k25vmName) {
+        az monitor data-collection rule association create --name "vmInsighitsWindows" --rule-id $vmInsightsDCR --resource $ResourceId --only-show-errors
+        az monitor data-collection rule association create --name "changeTrackingWindows" --rule-id $changeTrackingDCR --resource $ResourceId --only-show-errors
+        az connectedmachine extension create --name AzureMonitorWindowsAgent --publisher Microsoft.Azure.Monitor --type AzureMonitorWindowsAgent --machine-name $Name --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade true --tags createdBy=copilot --no-wait
         Write-ArcBoxJournal arc-features INFO 'Azure Monitor Agent requested on Win2K25. Installation and version were not yet verified.' -DetailedOnly -Durable
-        az connectedmachine extension create --name ChangeTracking-Windows --publisher Microsoft.Azure.ChangeTrackingAndInventory --type-handler-version 2.42 --type ChangeTracking-Windows --machine-name $Win2k25vmName --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade --tags createdBy=copilot --no-wait
+        az connectedmachine extension create --name ChangeTracking-Windows --publisher Microsoft.Azure.ChangeTrackingAndInventory --type-handler-version 2.42 --type ChangeTracking-Windows --machine-name $Name --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade --tags createdBy=copilot --no-wait
         Write-ArcBoxJournal arc-features INFO 'Change Tracking on Win2K25: handler 2.42 requested. Installation and actual version were not yet verified.' -DetailedOnly -Durable
-        az connectedmachine assess-patches --resource-group $resourceGroup --name $Win2k25vmName --no-wait
+        az connectedmachine assess-patches --resource-group $resourceGroup --name $Name --no-wait
         $dependencyAgentSetting = '{\"enableAMA\":\"true\"}'
-        $mapRequested = $false
         try {
-            $null = az connectedmachine extension create --name DependencyAgent --publisher Microsoft.Azure.Monitoring.DependencyAgent --type-handler-version 9.10 --type DependencyAgentWindows --machine-name $Win2k25vmName --settings $dependencyAgentSetting --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade --tags createdBy=copilot --no-wait
+            $null = az connectedmachine extension create --name DependencyAgent --publisher Microsoft.Azure.Monitoring.DependencyAgent --type-handler-version 9.10 --type DependencyAgentWindows --machine-name $Name --resource-group $resourceGroup --location $azureLocation --settings $dependencyAgentSetting --enable-auto-upgrade --tags createdBy=copilot --no-wait
             if ($LASTEXITCODE -ne 0) { throw 'Dependency Agent extension request was not accepted.' }
-            $mapRequested = $true
         } catch {
             Write-ArcBoxJournal arc-features WARNING 'VM Insights Map: Dependency Agent request failed on Win2K25; other feature requests continue.' `
-                -Operation 'Request Dependency Agent' -Failure $_ -Detail @{target=$Win2k25vmName; map='request_failed'; nativeExit=$LASTEXITCODE} -DetailedOnly -Durable
+                -Operation 'Request Dependency Agent' -Failure $_ -Detail @{target=$Name; map='request_failed'; nativeExit=$LASTEXITCODE} -DetailedOnly -Durable
+            return
         }
-        if ($mapRequested) {
-            Write-ArcBoxJournal arc-features INFO 'VM Insights Map: handler 9.10 requested on Win2K25; fresh map data not verified.' `
-                -Operation 'Request Dependency Agent' -Detail @{target=$Win2k25vmName; map='requested'} -DetailedOnly -Durable
-        }
-    }
-    if ($linuxArcMachine) {
-        az monitor data-collection rule association create --name "vmInsighitsLinux" --rule-id $vmInsightsDCR --resource $linuxArcMachine --only-show-errors
-        az monitor data-collection rule association create --name "changeTrackingLinux" --rule-id $changeTrackingDCR --resource $linuxArcMachine --only-show-errors
-        az connectedmachine extension create --name AzureMonitorLinuxAgent --publisher Microsoft.Azure.Monitor --type AzureMonitorLinuxAgent --machine-name $Ubuntu01vmName --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade true --tags createdBy=copilot --no-wait
+        Write-ArcBoxJournal arc-features INFO 'VM Insights Map: handler 9.10 requested on Win2K25; fresh map data not verified.' `
+            -Operation 'Request Dependency Agent' -Detail @{target=$Name; map='requested'} -DetailedOnly -Durable
+    } elseif ($Name -ceq $Ubuntu01vmName) {
+        az monitor data-collection rule association create --name "vmInsighitsLinux" --rule-id $vmInsightsDCR --resource $ResourceId --only-show-errors
+        az monitor data-collection rule association create --name "changeTrackingLinux" --rule-id $changeTrackingDCR --resource $ResourceId --only-show-errors
+        az connectedmachine extension create --name AzureMonitorLinuxAgent --publisher Microsoft.Azure.Monitor --type AzureMonitorLinuxAgent --machine-name $Name --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade true --tags createdBy=copilot --no-wait
         Write-ArcBoxJournal arc-features INFO 'Azure Monitor Agent requested on Ubuntu-01. Installation and version were not yet verified.' -DetailedOnly -Durable
-        az connectedmachine assess-patches --resource-group $resourceGroup --name $Ubuntu01vmName --no-wait
+        az connectedmachine assess-patches --resource-group $resourceGroup --name $Name --no-wait
+    } else {
+        throw 'Unexpected guest for Arc feature requests.'
     }
-
-    Write-ArcBoxHostEvent arc-features requested
-} catch {
-    Write-ArcBoxHostEvent arc-features failed arc-feature
-    throw
-} finally {
-    $ErrorActionPreference = $previousErrorPreference
-    $PSNativeCommandUseErrorActionPreference = $false
 }
+
+function Update-ArcBoxGuestArcBranches {
+    foreach ($name in @($pendingArcInventory.Keys)) {
+        $probe = $pendingArcInventory[$name]
+        if ($probe.Clock.Elapsed.TotalSeconds -lt $probe.NextRead) { continue }
+        $result = Read-ArcBoxGuestArcInventory $name $resourceGroup $subscriptionId $onboardingStarted $probe.Clock $registrationLinks
+        $probe.NextRead = [Math]::Min(600, $probe.Clock.Elapsed.TotalSeconds + 10)
+        if (!$result) { continue }
+        $pendingArcInventory.Remove($name)
+        if ($result.Failure) {
+            $arcFailures[$name] = $result.Failure
+        } else {
+            $arcConnected[$name] = $result.Id
+            if (!$arcFeatures.Started) {
+                Write-ArcBoxHostEvent arc-features start
+                $arcFeatures.Started = $true
+            }
+            try { Request-ArcBoxGuestArcFeatures $name $result.Id }
+            catch {
+                $arcFeatures.Failures[$name] = $_
+                Write-ArcBoxJournal arc-features ERROR "${name}: a required Arc feature request failed; other guests continue." `
+                    -Failure $_ -Detail @{target=$name} -Operation 'Request guest Arc features' -Durable
+            }
+        }
+        if ($name -ceq $Ubuntu01vmName) {
+            Start-ArcBoxUbuntuMaintenance $name $guestSessions[$name]
+        }
+    }
+}
+
+function Receive-ArcBoxGuestBranches {
+    param([hashtable]$Pending,[scriptblock]$CompleteBranch)
+    while ($Pending.Count -or $pendingArcInventory.Count) {
+        Update-ArcBoxGuestArcBranches
+        if (!$Pending.Count) {
+            if ($pendingArcInventory.Count) { Start-Sleep -Seconds 5 }
+            continue
+        }
+        $jobs = @($Pending.Values | ForEach-Object { $_.Job })
+        $completed = Wait-Job -Job $jobs -Any -Timeout 5 -ErrorAction Stop
+        if (!$completed) { continue }
+        $name = @($Pending.Keys | Where-Object { $Pending[$_].Job.InstanceId -eq $completed.InstanceId })[0]
+        if (!$name) { throw 'Completed guest job could not be bound to a guest.' }
+        $branch = $Pending[$name]
+        $Pending.Remove($name)
+        & $CompleteBranch $name $branch
+    }
+}
+
+Start-ArcBoxGuestArcJob $Win2k25vmName
+# Keep one host journal writer while the independent remote jobs run.
+$workbookFailure = $null
+$previousAzConfig = $env:AZURE_CONFIG_DIR
+try { & $PrepareWorkbook }
+catch { $workbookFailure = $_ }
+finally { $env:AZURE_CONFIG_DIR = $previousAzConfig }
+
+Receive-ArcBoxGuestBranches $pendingGuests {
+    param($Name,$Branch)
+    $session = $guestSessions[$Name]
+    switch ($Branch.Phase) {
+        'package' {
+            try {
+                Complete-ArcBoxGuestLabPackage $Branch
+                if ($Name -ceq $ProxyvmName) {
+                    Complete-ArcBoxProxySetup $session
+                } else {
+                    Complete-ArcBoxUbuntuSetup $Name $session
+                }
+            } catch {
+                $packageFailures[$Name] = $_
+                Write-ArcBoxJournal packages ERROR "${Name}: package branch failed; other guests continue." `
+                    -Failure $_ -Operation 'Complete guest APT and setup' -Durable
+                if ($Name -ceq $ProxyvmName) {
+                    Complete-ArcBoxOperation proxy $proxyGroup -Failure $_ -DetailedOnly
+                    Write-ArcBoxHostEvent proxy failed proxy-config -Failure $_
+                }
+                break
+            }
+            if ($Name -ceq $Ubuntu01vmName) { Start-ArcBoxGuestArcJob $Name }
+            if ($Name -ne $ProxyvmName -and !$pendingGuests.ContainsKey($Name)) {
+                Start-ArcBoxUbuntuMaintenance $Name $session
+            }
+        }
+        'arc' {
+            Complete-ArcBoxGuestArcJob $Name $Branch
+            if ($Name -ceq $Ubuntu01vmName -and $arcFailures.ContainsKey($Name)) {
+                Start-ArcBoxUbuntuMaintenance $Name $session
+            }
+        }
+        'maintenance' {
+            try { Receive-ArcBoxGuestJob $Branch.Job | Out-Null }
+            catch {
+                Complete-ArcBoxOperation packages $Branch.Operation -Failure $_ -ContinueOnFailure
+                break
+            }
+            Complete-ArcBoxOperation packages $Branch.Operation -DetailedOnly
+        }
+        default { throw 'Unexpected guest job phase.' }
+    }
+}
+if ($packageFailures.ContainsKey($Ubuntu01vmName)) {
+    $arcFailures[$Ubuntu01vmName] = $packageFailures[$Ubuntu01vmName]
+    Write-ArcBoxJournal arc-connect WARNING 'Ubuntu-01 onboarding not dispatched because its package prerequisites failed.' `
+        -Failure $packageFailures[$Ubuntu01vmName] -Detail @{target=$Ubuntu01vmName; outcome='not-reached'} -Milestone -Durable
+}
+
+try {
+    $tests = Join-Path $Env:ArcBoxDir 'Tests'
+    $guestStates = @{}
+    foreach ($vm in Get-VM -Name @($Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName)) {
+        $guestStates[$vm.Name] = [string]$vm.State
+    }
+    $arcStates = @{}
+    foreach ($vmName in $Win2k25vmName,$Ubuntu01vmName) {
+        $arcStates[$vmName] = $arcConnected.ContainsKey($vmName)
+    }
+    $pester = Join-Path $env:ProgramFiles 'PowerShell\Modules\Pester\6.2.0\Pester.psd1'
+    Import-Module -Name $pester -ErrorAction Stop
+    $checks = New-PesterContainer -Path (Join-Path $tests 'arcbox-desktop.tests.ps1') `
+        -Data @{ GuestStates=$guestStates; ArcStates=$arcStates } -ErrorAction Stop
+    $result = Invoke-Pester -Container $checks -Output None -PassThru
+    if (($result.PSObject.Properties['FailedBlocksCount'] -and $result.FailedBlocksCount -gt 0) -or
+        $result.PassedCount + $result.FailedCount -ne 8) { throw 'LevelUp desktop test results are incomplete.' }
+    $readback = [ordered]@{
+        (Join-Path $tests 'arcbox-tests-succeeded.txt') = [string]$result.PassedCount
+        (Join-Path $tests 'arcbox-tests-failed.txt') = [string]$result.FailedCount
+        (Join-Path $Env:ArcBoxDir 'Status\DeploymentStatus.txt') =
+            "LevelUp desktop snapshot ($( [datetime]::UtcNow.ToString('u') ))`r`n" +
+            "Tests succeeded: $($result.PassedCount)`r`nTests failed: $($result.FailedCount)`r`n" +
+            "Scope: six Hyper-V guest states and the two expected Azure Arc connections.`r`n" +
+            "This is not a student readiness verdict.`r`n"
+    }
+    foreach ($entry in $readback.GetEnumerator()) {
+        $dest = $entry.Key
+        $temp = Join-Path (Split-Path -Parent $dest) ([guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            [IO.File]::WriteAllText($temp, [string]$entry.Value, [Text.Encoding]::ASCII)
+            [IO.File]::Move($temp, $dest, $true)
+        } finally { [IO.File]::Delete($temp) }
+    }
+    Write-ArcBoxJournal servers INFO 'LevelUp desktop test counts recorded; they do not attest student readiness.' -Milestone
+} catch {
+    Write-ArcBoxJournal servers WARNING 'LevelUp desktop test counts could not be published. Provisioning continues.' -Failure $_ -Milestone
+}
+if ($arcFailures.Count -eq 0) {
+    Write-ArcBoxHostEvent arc-connect ok
+} else {
+    $connectedCount = $arcConnected.Count
+    Write-ArcBoxJournal arc-connect WARNING "Azure Arc: $connectedCount of 2 expected guests verified Connected. Provisioning continues; affected Arc exercises require recovery." `
+        -Milestone -Durable -Detail @{outcome='incomplete'; connected=$connectedCount; expected=2}
+    foreach ($guest in ($arcFailures.Keys | Sort-Object)) {
+        Write-ArcBoxArcFeaturesNotReached $guest $arcFailures[$guest]
+    }
+}
+$featureFailure = $null
+if ($arcFeatures.Failures.Count) {
+    $featureFailure = $arcFeatures.Failures[(@($arcFeatures.Failures.Keys | Sort-Object)[0])]
+    Write-ArcBoxHostEvent arc-features failed arc-feature -Failure $featureFailure
+} elseif ($arcFeatures.Started) {
+    Write-ArcBoxHostEvent arc-features requested
 }
 
 #az connectedmachine extension create --name MDE.Windows --machine-name $machine.name $Win2k25vmName --resource-group $resourceGroup --publisher "Microsoft.Azure.Security" --type "MDE.Windows" --type-handler-version "1.0" --location $azureLocation --enable-auto-upgrade --no-wait
 
-# Prepare the wallpaper without using the service account's desktop settings.
-Convert-JSImageToBitMap -SourceFilePath "$Env:ArcBoxDir\wallpaper.png" -DestinationFilePath "$Env:ArcBoxDir\wallpaper.bmp"
+if ($packageFailures.Count) {
+    throw $packageFailures[(@($packageFailures.Keys | Sort-Object)[0])]
+}
+if ($featureFailure) { throw $featureFailure }
+if ($workbookFailure) { throw $workbookFailure }
 
 } finally {
-    Get-PSSession | Remove-PSSession -ErrorAction SilentlyContinue
-    try { Stop-Transcript | Out-Null }
-    catch { Write-Warning 'Nested setup could not close its transcript; check the administrator journals.' -WarningAction Continue }
+    foreach ($branch in $pendingGuests.Values) {
+        try { Receive-ArcBoxGuestJob $branch.Job | Out-Null }
+        catch {
+            Write-ArcBoxJournal servers WARNING 'A dispatched guest job could not be drained after interruption.' `
+                -Failure $_ -Operation 'Drain guest job' -Durable
+        }
+    }
+    if ($guestSessions.Count) {
+        try { Remove-PSSession -Session @($guestSessions.Values) -ErrorAction Stop }
+        catch {
+            Write-ArcBoxJournal servers WARNING 'One or more owned guest sessions could not be closed.' `
+                -Failure $_ -Operation 'Close guest sessions' -Durable
+        }
+    }
 }
-

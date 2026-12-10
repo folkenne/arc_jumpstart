@@ -117,6 +117,13 @@ try {
     $sshEvidence = if ($sshVersion) { "Installed version: $sshVersion." } else { 'Installed version not observed.' }
     Write-ArcBoxJournal features INFO "Windows OpenSSH Client executable is present after reboot. $sshEvidence" -DetailedOnly -Durable
     $env:Path = "$openSsh;" + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ";$env:ProgramFiles\ArcBoxTools"
+    $prepareWorkbook = {
+        Invoke-ArcBoxCheckpoint $work workbook workbook {
+            Invoke-ArcBoxLoggedScript 'MonitorWorkbookLogonScript.ps1' 'Workbook setup' {
+                & (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
+            }
+        }
+    }
     Invoke-ArcBoxCheckpoint $work servers checkpoint {
         . (Join-Path $work 'ArcBox.Modules.ps1')
         $moduleRoot = Join-Path $env:ProgramFiles 'PowerShell\Modules'
@@ -148,16 +155,15 @@ try {
         $nestedWindowsPassword = $null
         try {
             Invoke-ArcBoxLoggedScript 'ArcServersLogonScript.ps1' 'Nested guest setup' {
-                & $privateScript -SqlHelperPath $sqlHelper -SqlHelperSha256 $pins['testDefenderForSQL.ps1'].Sha256 -WindowsCredential $credential
+                & $privateScript -SqlHelperPath $sqlHelper -SqlHelperSha256 $pins['testDefenderForSQL.ps1'].Sha256 `
+                    -WindowsCredential $credential -PrepareWorkbook $prepareWorkbook
             }
         } finally {
             $credential.Password.Dispose()
         }
     }
-    Invoke-ArcBoxCheckpoint $work workbook workbook {
-        Invoke-ArcBoxLoggedScript 'MonitorWorkbookLogonScript.ps1' 'Workbook setup' {
-            & (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
-        }
+    if (-not (Test-Path -LiteralPath (Join-Path $work 'workbook.ok') -PathType Leaf)) {
+        Stop-ArcBoxHostStep workbook 'Workbook completion checkpoint is missing; do not infer completion from the server checkpoint.'
     }
     $finished = (Get-Date).ToUniversalTime().ToString('o')
     $completion = [ordered]@{

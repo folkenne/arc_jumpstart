@@ -2,7 +2,6 @@ $script:ArcBoxPackageSpecs = [ordered]@{
     'Git.Git' = @('exe', 'ProgramFiles\Git\cmd\git.exe')
     'Microsoft.VisualStudioCode' = @('exe', 'ProgramFiles\Microsoft VS Code\Code.exe')
     'Microsoft.AzureCLI' = @('msi', 'ProgramFiles\Microsoft SDKs\Azure\CLI2\wbin\az.cmd')
-    'Microsoft.Edge' = @('msi', 'ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe')
     'Microsoft.Azure.AZCopy.10' = @('zip', 'ProgramFiles\ArcBoxTools\azcopy.exe')
     'Microsoft.DotNet.SDK.8' = @('exe', 'ProgramFiles\dotnet\sdk\8.0.428\dotnet.dll')
     'Microsoft.Sysinternals.BGInfo' = @('zip', 'ProgramFiles\ArcBoxTools\Bginfo64.exe')
@@ -101,7 +100,7 @@ function Get-ArcBoxMachinePackageVersion {
             $product = [Diagnostics.FileVersionInfo]::GetVersionInfo($VerifiedPath).ProductVersion
             if ($product -cmatch '\ARelease (?<version>[0-9.]+)\z') { Get-ArcBoxVersionToken $Matches['version'] }
         }
-        { $_ -cin 'Microsoft.VisualStudioCode','Microsoft.Edge','Microsoft.DotNet.SDK.8','Microsoft.Sysinternals.BGInfo','Microsoft.WindowsTerminal' } {
+        { $_ -cin 'Microsoft.VisualStudioCode','Microsoft.DotNet.SDK.8','Microsoft.Sysinternals.BGInfo','Microsoft.WindowsTerminal' } {
             Get-ArcBoxVersionToken ([Diagnostics.FileVersionInfo]::GetVersionInfo($VerifiedPath).ProductVersion)
         }
     }
