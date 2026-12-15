@@ -47,45 +47,6 @@ capture_append() (
     fi
 )
 
-run_package_installer() {
-    bash -c '
-        umask 077
-        # Drain the stream without limiting or changing the installer exit.
-        if { exec 3> >(
-            if { exec 4>"$2"; } 2>/dev/null; then exec tail -c 65537 >&4; fi
-            cat >/dev/null
-            exit 1
-        ); }; then
-            reader=$!
-        else
-            bash "$1" </dev/null >/dev/null 2>&1
-            native=$?
-            failed_at=$(date -u "+%Y-%m-%dT%H:%M:%SZ") || failed_at=unknown
-            printf "%s unavailable\n" "$failed_at"
-            exit "$native"
-        fi
-        bash "$1" </dev/null >&3 2>&1 3>&-
-        native=$?
-        failed_at=$(date -u "+%Y-%m-%dT%H:%M:%SZ") || failed_at=unknown
-        exec 3>&-
-        # An inherited descriptor must not make diagnostics hold the worker.
-        for i in 1 2 3 4 5 6 7 8 9 10; do
-            kill -0 "$reader" 2>/dev/null || break
-            sleep 0.1
-        done
-        if kill -0 "$reader" 2>/dev/null; then
-            kill "$reader" 2>/dev/null || :
-            state=unavailable
-        elif ! wait "$reader" || ! bytes=$(wc -c < "$2"); then state=unavailable
-        elif [ "$bytes" -eq 0 ]; then state=empty
-        elif [ "$bytes" -eq 65537 ]; then state=truncated-or-limit
-        else state=captured
-        fi
-        printf "%s %s\n" "$failed_at" "$state"
-        exit "$native"
-    ' arcbox-package "$1" "$2" 2>/dev/null
-}
-
 package_clue() {
     for source do
         [ -f "$source" ] || continue
@@ -112,44 +73,40 @@ sudo ufw --force enable >/dev/null 2>&1
 sudo ufw deny out from any to 169.254.169.254 >/dev/null 2>&1
 sudo ufw default allow incoming >/dev/null 2>&1
 
-stage=download
-record 'Downloading the Connected Machine agent installer.'
-vendor="$HOME/install_linux_azcmagent.sh"
-wget https://aka.ms/azcmagent -O "$vendor" >/dev/null 2>&1
-
-capture=$(umask 077; mktemp -d /var/lib/arcbox-provisioning/package.XXXXXXXXXX 2>/dev/null) || capture=
-apt_controlled=false
-if command -v apt-get >/dev/null && command -v dpkg >/dev/null; then
-    stage=apt-controller
-    ARCBOX_APT_HELPER="$(dirname -- "$0")/arcbox_apt.py"
-    ARCBOX_APT_WORK=$capture
-    export ARCBOX_APT_HELPER ARCBOX_APT_WORK
-    if [ -z "$capture" ] || ! python3 "$ARCBOX_APT_HELPER" prepare "$capture" "$vendor" >/dev/null 2>&1; then
-        record 'APT controller prerequisites or the reviewed vendor script could not be verified; package installation did not run.' || :
-        printf 'ArcBoxAptControllerUnavailable\n'
-        exit 125
-    fi
-    vendor="$capture/vendor-candidate.sh"
-    apt_controlled=true
+stage=apt-controller
+helper="$(dirname -- "$0")/arcbox_apt.py"
+umask 077
+if ! command -v python3 >/dev/null || ! command -v apt-get >/dev/null ||
+   ! command -v dpkg >/dev/null || ! command -v dpkg-query >/dev/null ||
+   ! capture=$(mktemp -d /var/lib/arcbox-provisioning/package.XXXXXXXXXX 2>/dev/null); then
+    record 'APT controller prerequisites or private capture are unavailable.' || :
+    printf 'ArcBoxAptControllerUnavailable\n'
+    exit 125
 fi
 
 stage=package-install
-record 'Running the vendor package install.'
+record 'Downloading the official Microsoft installer via verified HTTPS, observing APT locks and running it unchanged.'
 apt_log=/var/log/apt/term.log
 dpkg_log=/var/log/dpkg.log
+apt_before=$(snapshot "$apt_log")
+dpkg_before=$(snapshot "$dpkg_log")
 code=0
-if [ -n "$capture" ] && command -v tail >/dev/null && command -v cat >/dev/null; then
-    apt_before=$(snapshot "$apt_log")
-    dpkg_before=$(snapshot "$dpkg_log")
-    result=$(run_package_installer "$vendor" "$capture/installer.log") || code=$?
-else
-    bash "$vendor" </dev/null >/dev/null 2>&1 || code=$?
-    failed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') || failed_at=unknown
-    result="$failed_at unavailable"
+result=$(python3 -I -B "$helper" install-vendor "$capture" 2>/dev/null) || code=$?
+python3 -I -B "$helper" emit "$capture" 2>/dev/null ||
+    record 'Could not return the APT wait summary.' || :
+source=${result##* }
+result=${result% *}
+if [ "$code" -eq 125 ] && [ "$source" = download ]; then
+    stage=download
+    record 'The Microsoft installer download or HTTPS endpoint could not be verified. No installer was launched.' || :
+    printf 'ArcBoxVendorDownloadFailed\n'
+    exit 125
 fi
-if [ "$apt_controlled" = true ]; then
-    { rm -f -- "$vendor" && python3 "$ARCBOX_APT_HELPER" emit "$capture"; } 2>/dev/null ||
-        record 'Could not return the APT wait summary.' || :
+if [ "$code" -eq 125 ] && [ "$source" != native ]; then
+    stage=apt-controller
+    record 'The local vendor file, preconditions or completed installation could not be verified. See the private capture.' || :
+    printf 'ArcBoxAptControllerUnavailable\n'
+    exit 125
 fi
 
 if [ "$code" -ne 0 ]; then
@@ -182,11 +139,8 @@ if [ "$code" -ne 0 ]; then
         "$code" "$package_failed_at" "${capture_id:-none}" "$installer_state" "$apt_state" "$dpkg_state" "$clue" || :
     exit "$code"
 fi
-if [ -n "$capture" ]; then
-    { rm -f -- "$capture/installer.log" "$capture/first-package-error.log" &&
-        { [ -f "$capture/apt-wait.jsonl" ] || rmdir -- "$capture"; }; } 2>/dev/null ||
-        record 'Could not discard the private package buffer after success.' || :
-fi
+rm -f -- "$capture/installer.log" "$capture/first-package-error.log" 2>/dev/null ||
+    record 'Could not discard the private package buffer after success.' || :
 resource_name=$(hostname | sed -e "s/\b\(.\)/\u\1/g")
 
 stage=agent-connect

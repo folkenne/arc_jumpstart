@@ -7,15 +7,20 @@ import os
 from pathlib import Path
 import re
 import secrets
+import selectors
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 
 BUDGET = 1800
-VENDOR_SHA256 = "a41c8b0626e41aac6c51a9c01a0c35e87cedc77bdd38155a416b1a49bf1e9101"
+VENDOR_URL = "https://aka.ms/azcmagent"
+VENDOR_HOSTS = ("aka.ms", "gbl.his.arc.azure.com")
+VENDOR_MAX_SIZE = 200000
 LOCKS = {
     "/var/lib/dpkg/lock-frontend": "frontend",
     "/var/lib/dpkg/lock": "dpkg",
@@ -71,25 +76,30 @@ class LockWait:
         with (self.directory / "apt-wait.jsonl").open("a", encoding="ascii") as log:
             print(json.dumps({"at": utc(), "stage": "apt-lock-wait", "state": result,
                               "occurrence": self.state["count"], "elapsedSeconds": int(elapsed),
-                              "locks": [{"name": label, "pid": pid} for label, pid in locks]}), file=log)
+                              "locks": [{"name": label, "pid": pid} for label, pid in locks],
+                              **({"phase": self.state["phase"]} if "phase" in self.state else {})}), file=log)
 
-    def wait(self, contended=False, native=None, observe=None):
+    def wait(self, contended=False, native=None, observe=None, *, phase=None, poll=5):
         # The observer override uses the same budget and receipt for lock races.
         observe = observe or self.observe
         locks = list(observe())
-        if not (locks or contended):
+        if not (locks or contended or (phase and self.state and self.clock() >= self.state["deadline"])):
             return True
         begin = self.clock()
         if not self.state:
             self.state = {"deadline": begin + BUDGET, "start": utc(), "waited": 0.0, "count": 0}
         self.state["count"] += 1
+        if phase:
+            self.state["phase"] = phase
         self.state.update(result="waiting", end=utc(), native=native)
         self.save()
         self.log("waiting", 0, locks)
+        if phase:
+            vendor_event(self, phase, attempt=0, state="waiting")
         next_progress = begin + 60
         # A conflicting invocation may already have released its lock by the first probe.
         if contended and not locks:
-            self.sleep(min(1, max(0, self.state["deadline"] - begin)))
+            self.sleep(min(poll if phase else 1, max(0, self.state["deadline"] - begin)))
         while True:
             now = self.clock()
             elapsed = now - begin
@@ -98,11 +108,13 @@ class LockWait:
                 self.state.update(result=result, end=utc(), waited=self.state["waited"] + elapsed)
                 self.save()
                 self.log(result, elapsed, locks)
+                if phase:
+                    vendor_event(self, phase, attempt=0, state=result)
                 return result == "released"
             if now >= next_progress:
                 self.log("waiting", elapsed, locks)
                 next_progress = now + 60
-            self.sleep(min(5, self.state["deadline"] - now))
+            self.sleep(min(poll, self.state["deadline"] - now))
             locks = list(observe())
 
 
@@ -290,44 +302,258 @@ WantedBy=timers.target
                                     check=False).returncode
 
 
-def prepare(vendor, directory):
-    path = Path(vendor)
-    if path.stat().st_size > 200000:
-        raise ValueError("vendor exceeds reviewed size")
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != VENDOR_SHA256:
-        raise ValueError("vendor digest not reviewed")
-    source = data.decode("utf-8")
-    # Replace the vendor's five-minute gate and route its APT entry points through the same budget.
-    source, gates = re.subn(r"(?m)^function verify_apt_not_busy \{[\s\S]*?^\}",
-                            'function verify_apt_not_busy { arcbox_wait_gate; }', source)
-    source, sites = re.subn(
-        r"(?m)^([ \t]*)sudo (?=(?:-E )?(?:(?:https_proxy=\$\{proxy\}|DEBIAN_FRONTEND=noninteractive) )*(?:apt(?:-get)? |dpkg -i ))",
-        r"\1arcbox_package_command ", source)
-    if gates != 1 or sites != 19:
-        raise ValueError("unexpected APT entry points")
-    prefix = """#!/bin/bash
-arcbox_wait_gate() {
-    python3 "$ARCBOX_APT_HELPER" wait "$ARCBOX_APT_WORK" || exit "$?"
-}
-arcbox_package_command() {
-    local code=0
-    python3 "$ARCBOX_APT_HELPER" command "$ARCBOX_APT_WORK" "$@" || code=$?
-    if [ "$code" -eq 124 ] || [ "$code" -eq 125 ]; then exit "$code"; fi
-    return "$code"
-}
-arcbox_wait_gate
-"""
-    out = Path(directory) / "vendor-candidate.sh"
-    out.write_bytes((prefix + source).encode("utf-8"))
+def vendor_host(url):
+    if not url or any(not 33 <= ord(c) <= 126 or c == "\\" for c in url):
+        raise ValueError("invalid Microsoft vendor URL")
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc.lower() not in VENDOR_HOSTS or parsed.fragment:
+        raise ValueError("vendor URL is not an approved Microsoft HTTPS endpoint")
+    return parsed.netloc.lower()
+
+
+def vendor_stamp(path):
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or not 0 < meta.st_size <= VENDOR_MAX_SIZE:
+        raise ValueError("invalid vendor file")
+    return (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+
+def download_vendor(path):
+    pending = path.with_suffix(".pending")
+    url = VENDOR_URL
+    deadline = time.monotonic() + 60
+    try:
+        for _ in range(6):
+            host = vendor_host(url)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.001:
+                raise ValueError("vendor download deadline elapsed")
+            # Do not let curl follow a redirect before the next host is checked.
+            result = subprocess.run(
+                ["/usr/bin/curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
+                 "--connect-timeout", "10", "--max-time", f"{remaining:.3f}",
+                 "--max-filesize", str(VENDOR_MAX_SIZE), "--output", str(pending),
+                 "--write-out", "%{response_code}\n%{redirect_url}", "--", url],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining + 1, check=False,
+            )
+            if result.returncode:
+                raise ValueError("Microsoft HTTPS transfer failed")
+            code, _, redirect = result.stdout.decode("ascii").partition("\n")
+            if code in ("301", "302", "303", "307", "308"):
+                url = redirect
+                continue
+            if code != "200" or redirect:
+                raise ValueError("unexpected Microsoft HTTPS response")
+            stamp = vendor_stamp(pending)
+            with pending.open("rb") as source:
+                data = source.read(VENDOR_MAX_SIZE + 1)
+            if len(data) != stamp[2] or vendor_stamp(pending) != stamp:
+                raise ValueError("vendor transfer changed during capture")
+            pending.replace(path)
+            return host, hashlib.sha256(data).hexdigest(), vendor_stamp(path)
+        raise ValueError("too many Microsoft redirects")
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def vendor_event(wait, event, **detail):
+    with (wait.directory / "vendor-events.jsonl").open("a", encoding="ascii") as log:
+        print(json.dumps({"at": utc(), "event": event, **detail}), file=log)
+
+
+def emit_vendor_events(wait):
+    source = wait.directory / "vendor-events.jsonl"
+    if not source.is_file():
+        return
+    with source.open(encoding="ascii") as log:
+        rows = log.read(4097)
+    if len(rows) > 4096:
+        raise ValueError("vendor receipt exceeds its bound")
+    for line in rows.splitlines():
+        row = json.loads(line)
+        at, event, attempt = row["at"], row["event"], row["attempt"]
+        value = "-"
+        if event == "downloaded":
+            host, digest = row["host"], row["sha256"]
+            if host not in VENDOR_HOSTS or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise ValueError("invalid vendor provenance receipt")
+            value = f"{host}-{digest}"
+        elif event in ("before-launch", "after-collision", "package-state"):
+            value = row["state"]
+        elif event == "exit":
+            value = f"{row['vendorExit']}-{int(row['terminal'])}"
+        elif event not in ("dispatch", "vendor-download-refused", "vendor-file-refused", "native-lock-collision",
+                           "retry-not-safe", "unverified-installation"):
+            raise ValueError("unknown vendor receipt event")
+        if (not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){2}T[0-9]{2}(?::[0-9]{2}){2}Z", at)
+                or attempt not in (0, 1, 2) or not re.fullmatch(r"[a-z0-9.-]{1,96}", value)):
+            raise ValueError("invalid vendor receipt")
+        print(f"ArcBoxVendor:v1:{at}:{event}:{attempt}:{value}")
+
+
+def vendor_collision(output, holders):
+    apt_error = re.compile(rb"E: Could not get lock ([^ ]+?)"
+                           rb"(?:\. It is held by process ([1-9][0-9]*)(?: \([^()\r\n]+\))?"
+                           rb"| - open \(11: Resource temporarily unavailable\))")
+    dpkg_error = re.compile(rb"dpkg: error: dpkg (frontend|database) lock was locked by another process with pid ([1-9][0-9]*)")
+    matches = set()
+    for line in output.splitlines():
+        if m := apt_error.fullmatch(line):
+            label = LOCKS.get(os.fsdecode(m[1]))
+            if not label:
+                return False
+            matches.add((label, int(m[2]) if m[2] else None))
+        elif m := dpkg_error.fullmatch(line):
+            matches.add(("frontend" if m[1] == b"frontend" else "dpkg", int(m[2])))
+        elif line.startswith((b"E:", b"dpkg: error:", b"W: Failed to fetch")) and not (
+            re.fullmatch(rb"E: Unable to acquire the dpkg frontend lock \(/var/lib/dpkg/lock-frontend\), is another process using it\?", line)
+            or line in (b"E: Unable to lock the administration directory (/var/lib/dpkg/), is another process using it?",
+                        b"E: Unable to lock directory /var/lib/apt/lists/",
+                        b"E: Unable to lock directory /var/cache/apt/archives/")
+        ):
+            return False
+    return bool(matches) and all(any(label == name and pid and (owner is None or pid == owner)
+                                     for name, pid in holders) for label, owner in matches)
+
+
+def dpkg_read(*args):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                          env={**os.environ, "LC_ALL": "C"}, check=False)
+
+
+def agent_package():
+    try:
+        result = dpkg_read("/usr/bin/dpkg-query", "-W", "-f=${Status}", "--", "azcmagent")
+    except (OSError, subprocess.TimeoutExpired):
+        return "unverified"
+    if result.returncode == 0 and result.stdout == b"install ok installed":
+        return "installed"
+    if result.returncode == 1 and not result.stdout and result.stderr.strip() == b"dpkg-query: no packages found matching azcmagent":
+        return "absent"
+    return "unverified"
+
+
+def retry_snapshot():
+    # Do not replay a partly applied or otherwise uncertain installation.
+    roots = ("/var/lib/dpkg/status", "/var/lib/dpkg/status-old", "/etc/apt/sources.list",
+             "/etc/apt/sources.list.d", "/etc/apt/apt.conf.d", "/etc/apt/trusted.gpg",
+             "/etc/apt/trusted.gpg.d", "/etc/apt/keyrings", "/usr/share/keyrings")
+    try:
+        if agent_package() != "absent" or not Path(roots[0]).is_file() or any(Path("/var/lib/dpkg/updates").iterdir()):
+            return None
+        if any(Path(p).exists() for p in ("/opt/azcmagent", "/var/opt/azcmagent",
+                                          "/var/lib/GuestConfig", "/opt/GC_Ext", "/opt/GC_Service")):
+            return None
+        audit = dpkg_read("/usr/bin/dpkg", "--audit")
+        if audit.returncode or audit.stdout or audit.stderr:
+            return None
+        stamp = []
+        for root in map(Path, roots):
+            paths = [root]
+            if root.is_dir():
+                paths.extend(sorted(root.iterdir()))
+            for path in paths:
+                try:
+                    s = path.stat()
+                    stamp.append((path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
+                except FileNotFoundError:
+                    stamp.append((path, None))
+        return tuple(stamp)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def invoke_intact_vendor(path, directory):
+    tail = b""
+    eof = False
+    drain_until = None
+    with subprocess.Popen(["/bin/bash", str(path)], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                          env={**os.environ, "LC_ALL": "C"}) as proc:
+        with selectors.DefaultSelector() as stream:
+            stream.register(proc.stdout, selectors.EVENT_READ)
+            while drain_until is None or time.monotonic() < drain_until:
+                if stream.select(0.1):
+                    chunk = os.read(proc.stdout.fileno(), 8192)
+                    if not chunk:
+                        eof = True
+                        break
+                    tail = (tail + chunk)[-65537:]
+                if proc.poll() is not None and drain_until is None:
+                    drain_until = time.monotonic() + 1
+        code = proc.wait()
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            terminal = eof
+        else:
+            terminal = False
+    (directory / "installer.log").write_bytes(tail)
+    state = "unavailable" if not eof else "truncated-or-limit" if len(tail) == 65537 else "captured" if tail else "empty"
+    return 128 - code if code < 0 else code, state, tail, terminal
+
+
+def install_vendor(wait):
+    path = wait.directory / "install_linux_azcmagent.sh"
+    try:
+        host, digest, stamp = download_vendor(path)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        vendor_event(wait, "vendor-download-refused", attempt=0)
+        return 125, "unavailable", "download"
+    vendor_event(wait, "downloaded", attempt=0, host=host, sha256=digest)
+    for attempt in (1, 2):
+        phase = "before-launch" if attempt == 1 else "after-collision"
+        if attempt == 1:
+            if not wait.wait(phase=phase, poll=10):
+                return 124, "unavailable", "controller"
+            baseline = retry_snapshot()
+        if wait.state and wait.clock() >= wait.state["deadline"]:
+            wait.wait(phase=phase, poll=10)
+            return 124, "unavailable", "controller"
+        try:
+            if vendor_stamp(path) != stamp:
+                raise ValueError("downloaded file changed locally")
+        except (OSError, ValueError):
+            vendor_event(wait, "vendor-file-refused", attempt=attempt)
+            return 125, "unavailable", "controller"
+        vendor_event(wait, "dispatch", attempt=attempt)
+        code, capture, output, terminal = invoke_intact_vendor(path, wait.directory)
+        vendor_event(wait, "exit", attempt=attempt, vendorExit=code, terminal=terminal, capture=capture)
+        package = agent_package() if terminal else "unverified"
+        vendor_event(wait, "package-state", attempt=attempt, state=package)
+        if code == 0:
+            if terminal and package == "installed":
+                return 0, capture, "native"
+            vendor_event(wait, "unverified-installation", attempt=attempt)
+            return 125, capture, "controller"
+        if (not terminal or code not in (1, 2, 100) or capture != "captured"
+                or not vendor_collision(output, list(wait.observe()))):
+            return code, capture, "native"
+        vendor_event(wait, "native-lock-collision", attempt=attempt)
+        if attempt != 1 or package != "absent" or baseline is None or retry_snapshot() != baseline:
+            vendor_event(wait, "retry-not-safe", attempt=attempt)
+            return code, capture, "native"
+        (wait.directory / "first-package-error.log").write_bytes(output)
+        if not wait.wait(contended=True, phase="after-collision", poll=10):
+            return 124, capture, "controller"
+        if retry_snapshot() != baseline or list(wait.observe()):
+            vendor_event(wait, "retry-not-safe", attempt=attempt)
+            return code, capture, "native"
 
 
 def main(argv):
     mode, directory, *args = argv
-    if mode == "prepare":
-        prepare(args[0], directory)
-        return 0
     wait = LockWait(directory)
+    if mode == "install-vendor":
+        capture = wait.directory.lstat()
+        if (os.geteuid() != 0 or wait.directory.parent != Path("/var/lib/arcbox-provisioning")
+                or capture.st_uid != 0 or not stat.S_ISDIR(capture.st_mode)
+                or stat.S_IMODE(capture.st_mode) != 0o700
+                or not re.fullmatch(r"package\.[a-zA-Z0-9]{10}", wait.directory.name)):
+            raise ValueError("expected a private vendor capture directory")
+        code, state, source = install_vendor(wait)
+        print(f"{utc()} {state} {source}")
+        return code
     if mode == "wait":
         return 0 if wait.wait() else 124
     if mode == "command":
@@ -367,6 +593,8 @@ def main(argv):
         capture = Path(directory).name
         print(f"ArcBoxAptWait:v1:{state['start']}:{state['end']}:{int(state['waited'])}:"
               f"{state['count']}:{state['result']}:{state['native'] or 0}:{capture}")
+    if mode == "emit":
+        emit_vendor_events(wait)
     return 0
 
 
@@ -380,5 +608,5 @@ if __name__ == "__main__":
                 (Path(sys.argv[2]) / "controller-unavailable").touch()
             except OSError:
                 print("ArcBox could not retain the controller error state.", file=sys.stderr)
-        print("ArcBox APT lock controller unavailable or vendor contract not verified.", file=sys.stderr)
+        print("ArcBox APT lock controller unavailable or vendor not verified.", file=sys.stderr)
         sys.exit(125)

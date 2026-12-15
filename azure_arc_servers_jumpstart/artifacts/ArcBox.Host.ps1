@@ -704,9 +704,14 @@ function Get-ArcBoxUbuntuInstallerCommand {
         $id = "/subscriptions/$Subscription/resourceGroups/$Group/providers/Microsoft.HybridCompute/machines/$Target"
         $safe = if ($observed) { & ([scriptblock]::Create($FilterSource)) $output $id $Tenant }
         $wait = @($output | Where-Object { $_ -is [string] -and $_.Length -le 180 -and $_.StartsWith('ArcBoxAptWait:v1:', [StringComparison]::Ordinal) })
+        $vendor = @($output | Where-Object {
+            $_ -is [string] -and $_.Length -le 160 -and $_.StartsWith('ArcBoxVendor:v1:', [StringComparison]::Ordinal)
+        } | Select-Object -First 17)
         [pscustomobject]@{Tag='arcbox-installer-v1'; Phase=$(if ($observed) {'agent-connect'} else {'native-command'});
             ExitCode=$code; ConnectObserved=$observed; ErrorCode=$safe.errorCode; PortalUrl=$safe.portalUrl; PackageMarker=$packageMarker
             Target=$Target; WaitMarker=$(if ($wait.Count -eq 1) {$wait[0]})
+            VendorMarkers=$vendor
+            VendorDownloadFailed=($code -eq 125 -and $output -ccontains 'ArcBoxVendorDownloadFailed')
             ControllerUnavailable=($code -eq 125 -and $output -ccontains 'ArcBoxAptControllerUnavailable')}
     }
 }
@@ -766,6 +771,79 @@ function ConvertFrom-ArcBoxAptWait {
         startedAt=$Matches.start; endedAt=$(if ($Matches.state -ne 'waiting') {$Matches.end}); elapsedSeconds=[int]$Matches.elapsed
         intervals=[int]$Matches.count; budgetSeconds=1800; captureRef=$Matches.ref
         aptNativeExit=$(if ($Matches.native -ne '0') {[int]$Matches.native})}
+}
+
+function ConvertFrom-ArcBoxVendorReceipt {
+    param([string]$Marker)
+    if ($Marker.Length -gt 160 -or $Marker -cnotmatch ('\AArcBoxVendor:v1:(?<at>[0-9]{4}(?:-[0-9]{2}){2}T[0-9]{2}(?::[0-9]{2}){2}Z):' +
+            '(?<event>downloaded|vendor-download-refused|vendor-file-refused|before-launch|after-collision|dispatch|exit|native-lock-collision|retry-not-safe|package-state|unverified-installation):' +
+            '(?<attempt>[012]):(?<value>[a-z0-9.-]{1,96})\z')) { return }
+    $when = [datetime]::MinValue
+    if (![datetime]::TryParseExact($Matches.at, 'yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$when)) { return }
+    $event = $Matches.event; $value = $Matches.value; $attempt = [int]$Matches.attempt
+    $record = [ordered]@{observedAt=$Matches.at; event=$event; invocation=$attempt}
+    if (($event -cin 'downloaded','vendor-download-refused','before-launch','after-collision') -ne ($attempt -eq 0)) { return }
+    $text = switch -CaseSensitive ($event) {
+        'downloaded' {
+            if ($value -cnotmatch '\A(?<host>aka\.ms|gbl\.his\.arc\.azure\.com)-(?<sha>[0-9a-f]{64})\z') { return }
+            $record.source = 'https://aka.ms/azcmagent'
+            $record.downloadHost = $Matches.host
+            $record.sha256 = $Matches.sha
+            'Downloaded the Microsoft installer over verified HTTPS; recorded the SHA-256 for traceability.'
+        }
+        'before-launch' {
+            if ($value -cnotin 'waiting','released','timeout') { return }
+            $record.state = $value
+            "APT lock check before installation: $value."
+        }
+        'after-collision' {
+            if ($value -cnotin 'waiting','released','timeout') { return }
+            $record.state = $value
+            "APT lock wait after installer exit: $value."
+        }
+        'exit' {
+            if ($value -cnotmatch '\A(?<native>[0-9]{1,3})-(?<terminal>[01])\z' -or [int]$Matches.native -gt 255) { return }
+            $record.vendorExit = [int]$Matches.native
+            $record.terminal = $Matches.terminal -ceq '1'
+            "Microsoft installer exit: $($record.vendorExit); terminal verified: $($record.terminal)."
+        }
+        'package-state' {
+            if ($value -cnotin 'installed','absent','unverified') { return }
+            $record.packageState = $value
+            "Local azcmagent package state: $value; Azure Arc connection is a separate check."
+        }
+        default {
+            if ($value -cne '-') { return }
+            switch -CaseSensitive ($event) {
+                'dispatch' {
+                    if ($attempt -eq 1) { 'Initial Microsoft installer invocation requested.' }
+                    else { 'Retrying the unchanged Microsoft installer after verified lock release.' }
+                }
+                'vendor-download-refused' { 'The official Microsoft HTTPS download was rejected; no installer was launched.' }
+                'vendor-file-refused' { 'The private downloaded file changed or is no longer usable; no new invocation was launched.' }
+                'native-lock-collision' { 'Installer output and the Linux lock owner confirm an APT lock collision.' }
+                'retry-not-safe' { 'No further automatic Microsoft installer retry is permitted by the safety checks.' }
+                'unverified-installation' { 'A zero installer exit did not establish a completed package installation.' }
+            }
+        }
+    }
+    [pscustomobject]@{headline=$text; detail=$record}
+}
+
+function Write-ArcBoxVendorJournal {
+    param([string[]]$Markers, [string]$Owner)
+    $parsed = @(if ($Markers -and $Markers.Count -le 16) {
+        foreach ($marker in $Markers) { ConvertFrom-ArcBoxVendorReceipt $marker }
+    })
+    if (!$parsed.Count -or $parsed.Count -ne $Markers.Count) {
+        Write-ArcBoxJournal arc-connect WARNING 'No complete Microsoft installer lifecycle receipt was returned.' -Owner $Owner -Milestone
+        return
+    }
+    foreach ($event in $parsed) {
+        Write-ArcBoxJournal arc-connect INFO "$($event.headline) Guest UTC: $($event.detail.observedAt)." `
+            -Owner $Owner -Detail $event.detail -Milestone
+    }
 }
 
 function Get-ArcBoxAgentStatusCommand {
@@ -968,6 +1046,10 @@ function Invoke-ArcBoxGuestInstaller {
             throw [InvalidOperationException]::new("The guest returned $($detail.outcome). Do not infer an installer outcome; check the remoting session and guest diagnostics.")
         }
         $code = $results[0].ExitCode
+        if (-not $windowsHelper) {
+            $markers = $results[0].PSObject.Properties['VendorMarkers']
+            Write-ArcBoxVendorJournal -Markers $(if ($markers) { $markers.Value }) -Owner $Name
+        }
         $detail.nativeExit = $code
         $detail.phase = $results[0].Phase
         if (-not $windowsHelper -and $results[0].PSObject.Properties['Target'] -and
@@ -997,6 +1079,10 @@ function Invoke-ArcBoxGuestInstaller {
                 $detail.controllerExit = $code
                 if ($package) { $package.nativeExit = $null }
                 $reason = 'apt-lock-timeout'
+            } elseif ($results[0].PSObject.Properties['VendorDownloadFailed'] -and $results[0].VendorDownloadFailed) {
+                $detail.phase = 'download'
+                $detail.nativeExit = $null
+                $detail.controllerExit = $code
             } elseif ($results[0].PSObject.Properties['ControllerUnavailable'] -and $results[0].ControllerUnavailable) {
                 $detail.phase = 'apt-controller'
                 $detail.nativeExit = $null
@@ -1260,17 +1346,17 @@ function Initialize-ArcBoxDevLive([string]$Work, $Enable, [string]$StorageAccoun
         $exists = Test-Path -LiteralPath $target
         if ($Enable -ne $true -and -not $exists) { return }
         $scope = Get-ArcBoxDevLiveMachineScope
-        if ($scope.group -cnotmatch '\Arg-arcbox-itpro-r([0-9]{4})\z') {
-            throw 'DEV group does not match.'
-        }
-        $number = $Matches[1]
-        if ($number -eq '0000' -or $scope.subscription -ine '4c07e0c7-f615-4d26-94fc-eb7a15dce752' -or
-            !$scope.system -or $scope.account -cnotmatch '\Aarcbox[a-z0-9]{13}\z' -or
+        if (!$scope.system -or $scope.account -cnotmatch '\Aarcbox[a-z0-9]{13}\z' -or
+            [string]::IsNullOrWhiteSpace($scope.group) -or $scope.subscription -notmatch '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -or
             ($Enable -eq $true -and $StorageAccount -cne $scope.account) -or
             $journal.run -cnotmatch '\A[a-f0-9]{32}\z' -or $journal.attempt -cnotmatch '\A[a-f0-9]{32}\z' -or
             $journal.release -cnotmatch '\A[a-f0-9]{40}\z') { throw 'DEV journal identity does not match.' }
-        $binding = [ordered]@{schema=1;account=$scope.account;group=$scope.group;run=$journal.run;
-            attempt=$journal.attempt;release=$journal.release}
+        $compute = Read-ArcBoxMetadataJson '/metadata/instance/compute?api-version=2021-11-01'
+        if ($compute.azEnvironment -ine 'AzurePublicCloud' -or $compute.resourceGroupName -ine $scope.group -or
+            $compute.subscriptionId -ine $scope.subscription) { throw 'Azure instance metadata does not match the deployment.' }
+        $number = if ($scope.group -match '\Arg-arcbox-itpro-r([0-9]{4})\z') { $Matches[1] }
+        $binding = [ordered]@{schema=2;account=$scope.account;container='arcbox-logs';group=$scope.group;
+            subscription=$scope.subscription;run=$journal.run;attempt=$journal.attempt;release=$journal.release}
         if ($exists) {
             $file = Get-Item -LiteralPath $target -Force -ErrorAction Stop
             if ($file.PSIsContainer -or $file.Length -gt 2048 -or
@@ -1291,8 +1377,8 @@ function Initialize-ArcBoxDevLive([string]$Work, $Enable, [string]$StorageAccoun
             $directory = New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop
             if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid Live evidence directory.' }
         }
-        $script:ArcBoxDevLive = @{root=$journal.root; spool=$spool; sent=$sent; account=$binding.account; number=$number;run=$journal.run;
-            attempt=$journal.attempt; release=$journal.release; next=[datetime]::MinValue}
+        $script:ArcBoxDevLive = @{root=$journal.root; spool=$spool; sent=$sent; account=$binding.account; container=$binding.container;
+            number=$number; run=$binding.run; attempt=$binding.attempt; release=$binding.release; next=[datetime]::MinValue}
     } catch {
         Write-ArcBoxDevLiveWarning 'initialization-failed' $journal.root
     }
@@ -1340,8 +1426,10 @@ function ConvertTo-ArcBoxDevLiveEvent($Row, $Live) {
     if ($Row.incident.relation -ceq 'propagated' -and $Row.incident.id -cmatch '\A[a-f0-9]{32}\z' -and $Row.incident.id -cne $Row.id) {
         $event.causedBy = $Row.incident.id
     }
-    [ordered]@{schemaVersion=1;kind='arcbox-dev-host-events';runNumber=$Live.number;runId=$Live.run;
+    $payload = [ordered]@{schemaVersion=2;kind='arcbox-dev-host-events';runId=$Live.run;
         attemptId=$Live.attempt;release=$Live.release;events=@($event)}
+    if ($Live.number) { $payload.runNumber = $Live.number }
+    $payload
 }
 
 function Invoke-ArcBoxDevLiveHttp([string]$Uri,[string]$Method,[hashtable]$Headers,[byte[]]$Bytes) {
@@ -1375,8 +1463,13 @@ function Invoke-ArcBoxDevLiveHttp([string]$Uri,[string]$Method,[hashtable]$Heade
     }
 }
 
+function Get-ArcBoxDevLiveBlobName($Live, [string]$Name) {
+    "$($Live.run)/$($Live.attempt)/$Name"
+}
+
 function Send-ArcBoxDevLiveBlob($Live, [string]$Name, [byte[]]$Bytes, [string]$Token) {
-    $uri = "https://$($Live.account).blob.core.windows.net/arcbox-run-$($Live.number)/$($Live.attempt)/$Name"
+    $blob = Get-ArcBoxDevLiveBlobName $Live $Name
+    $uri = "https://$($Live.account).blob.core.windows.net/$($Live.container)/$blob"
     $headers = @{Authorization="Bearer $Token";'x-ms-version'='2023-11-03';'x-ms-blob-type'='BlockBlob';
         'x-ms-date'=[datetime]::UtcNow.ToString('R');'If-None-Match'='*'}
     try { Invoke-ArcBoxDevLiveHttp $uri PUT $headers $Bytes }
@@ -1424,10 +1517,10 @@ function Save-ArcBoxDevLiveReceipt($Live,[string]$Name,[byte[]]$Bytes,[ValidateS
     $stored = Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if ($stored.Attributes -band [IO.FileAttributes]::ReparsePoint -or $stored.Length -ne $Bytes.Length -or
         (Get-ArcBoxDevLiveHash ([IO.File]::ReadAllBytes($path))) -cne $Hash) { throw 'Local Live payload did not verify.' }
-    $receipt = [ordered]@{schemaVersion=1;observedUtc=[datetime]::UtcNow.ToString('o');httpStatus=$Status;
+    $receipt = [ordered]@{schemaVersion=2;observedUtc=[datetime]::UtcNow.ToString('o');httpStatus=$Status;
         transport=$(if ($Status -eq 201) {'created'} else {'already-present'});
-        remoteIntegrity='not-verified';account=$Live.account;runId=$Live.run;attemptId=$Live.attempt;release=$Live.release;
-        blob="$($Live.attempt)/$Name";payload=$Name;sha256=$Hash}
+        remoteIntegrity='not-verified';account=$Live.account;container=$Live.container;runId=$Live.run;
+        attemptId=$Live.attempt;release=$Live.release;blob=(Get-ArcBoxDevLiveBlobName $Live $Name);payload=$Name;sha256=$Hash}
     $state = "$path.$Status.receipt.json"
     Write-ArcBoxDevLiveBytes $state ([Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Compress)))
     Write-ArcBoxDevLiveBytes (Join-Path $Live.sent "first-$Status.json") ([IO.File]::ReadAllBytes($state))
@@ -1515,11 +1608,11 @@ function Get-ArcBoxScriptPins {
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
-            Sha256 = '7c85ec52d554abecd685a664862b679a141d1178d090fb5787cdd4a6a7a98227'
+            Sha256 = '68efa84800b0335856fd1574b53e5ec202ddd2e1715a5048a60b84405157ae9c'
         }
         'arcbox_apt.py' = @{
             Uri = "${TemplateBaseUrl}artifacts/arcbox_apt.py"
-            Sha256 = '2467c3d79871aa06170c3ea580117828b37ca39caab9fc97d094f1e22aa74822'
+            Sha256 = '073611ddfd0a033e897edcb512bd5f7dd360b8ab467613b2af7f03cc2c0d4916'
         }
         'ArcBox.LinuxShell.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LinuxShell.sh"
