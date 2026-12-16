@@ -185,6 +185,7 @@ function Save-ArcBoxBootstrapArtifact([string]$RelativePath,[string]$Destination
     }
 }
 Save-ArcBoxBootstrapArtifact 'ArcBox.Machine.ps1' (Join-Path $work 'ArcBox.Machine.ps1')
+Receive-ArcBoxPinnedScript $templateBaseUrl 'ArcBox.LabDelivery.ps1' (Join-Path $work 'ArcBox.LabDelivery.ps1')
 . (Join-Path $work 'ArcBox.Machine.ps1')
 Write-ArcBoxJournal artifacts INFO 'Machine package helper loaded; no installer has been dispatched.' -Owner 'ArcBox.Machine.ps1'
 $fallback = 'winget-setup'
@@ -418,6 +419,17 @@ Invoke-ArcBoxOperation tasks 'Register startup task' 'ArcBox-PostReboot' {
 $labUser = "$env:COMPUTERNAME\$adminUsername"
 $desktopCommand = @'
 $ErrorActionPreference = 'Stop'
+$binding07 = $null
+$student07 = 'C:\ArcBox\Student07'
+if (Test-Path -LiteralPath (Join-Path $student07 'instance.json') -PathType Leaf) {
+    try {
+        . (Join-Path $student07 'Invoke-ArcBoxStudent07.ps1')
+        $instance07 = Get-Content -Raw -LiteralPath (Join-Path $student07 'instance.json') | ConvertFrom-Json
+        $boot07 = (Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 5).LastBootUpTime.ToUniversalTime()
+        $binding07 = Get-ArcBox07PresentationBinding $instance07 $boot07
+    } catch { Write-Warning 'ArcBox 07 presentation handoff could not be opened.' }
+}
+function Invoke-ArcBoxDesktopPresentation {
 try {
     Add-Type -TypeDefinition @"
 using System;
@@ -494,7 +506,15 @@ namespace ArcBox {
         $expected = if ($overlayReady) { Join-Path $env:TEMP 'BGInfo.bmp' } else { $bmp }
         if ($background -ieq $expected -and (Test-Path -LiteralPath $expected -PathType Leaf) -and
             (Test-Path -LiteralPath $stamp -PathType Leaf) -and
-            (Get-Content -LiteralPath $stamp -Raw).Trim() -ceq $digest) { return }
+            (Get-Content -LiteralPath $stamp -Raw).Trim() -ceq $digest) {
+            if ($overlayReady) { 'ready' }
+            return
+        }
+        # A cache hit must not hide a ready handoff from the concurrent 07 pass.
+        if ($binding07) {
+            try { Write-ArcBox07PresentationState $binding07 'pending' $started07 }
+            catch { Write-Warning 'ArcBox 07 presentation handoff could not be opened.' }
+        }
         Import-Module Azure.Arc.Jumpstart.Common -ErrorAction Stop
         Set-JSDesktopBackground -ImagePath $bmp
         if ($overlayReady) {
@@ -504,6 +524,19 @@ namespace ArcBox {
         }
         New-Item -Path $display -ItemType Directory -Force -ErrorAction Stop | Out-Null
         Set-Content -LiteralPath $stamp -Value $digest -Encoding ASCII -ErrorAction Stop
+        if ($overlayReady) { 'ready' }
+    }
+}
+}
+$state07 = 'failed'
+$started07 = [datetimeoffset]::UtcNow
+try {
+    $presentation07 = Invoke-ArcBoxDesktopPresentation
+    $state07 = if ($presentation07 -ceq 'ready') { 'ready' } else { 'pending' }
+} finally {
+    if ($binding07) {
+        try { Write-ArcBox07PresentationState $binding07 $state07 $started07 }
+        catch { Write-Warning 'ArcBox 07 presentation handoff could not be saved.' }
     }
 }
 '@
@@ -515,7 +548,7 @@ Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presen
     $refresh = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
         -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 5)
     Register-ScheduledTask -TaskName 'ArcBox-Presentation' -TaskPath '\' `
-        -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive) `
+        -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive -RunLevel Limited) `
         -Trigger @($signIn,$refresh) -Action $desktop `
         -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)) `
         -ErrorAction Stop | Out-Null
@@ -534,8 +567,14 @@ try {
     [IO.File]::WriteAllText((Join-Path $student07 'instance.json'), ($instance | ConvertTo-Json -Compress))
     $trigger07 = New-ScheduledTaskTrigger -AtLogOn -User $labUser
     $trigger07.Delay = 'PT1M'
+    # A late logon must still revisit the 90-second presentation wait after the fixed timer expires.
+    $trigger07.Repetition = New-CimInstance -Namespace 'root\Microsoft\Windows\TaskScheduler' `
+        -ClassName MSFT_TaskRepetitionPattern -ClientOnly `
+        -Property @{Interval='PT1M'; Duration='PT4M'; StopAtDurationEnd=$false} -ErrorAction Stop
+    $rendezvous07 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 5)
     $action07 = New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -NonInteractive -File "{0}"' -f $probePath)
-    Register-ScheduledTask -TaskName 'ArcBox-Student07' -TaskPath '\' -Action $action07 -Trigger $trigger07 `
+    Register-ScheduledTask -TaskName 'ArcBox-Student07' -TaskPath '\' -Action $action07 -Trigger @($trigger07,$rendezvous07) `
         -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive -RunLevel Limited) `
         -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)) `
         -ErrorAction Stop | Out-Null

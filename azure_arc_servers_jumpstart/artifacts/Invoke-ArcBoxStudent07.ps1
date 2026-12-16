@@ -6,6 +6,57 @@ function New-ArcBox07Result($State, $Code) {
     [ordered]@{state = $State; proof = [ordered]@{code = $Code}}
 }
 
+function Get-ArcBox07PresentationBinding($Context, [datetime]$Boot) {
+    $who = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        if ($session -le 0 -or $who.User.Value -ceq 'S-1-5-18' -or $who.User.Value -cne $Context.studentSid -or
+            ([Security.Principal.WindowsPrincipal]::new($who)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+            $Context.labInstanceId -cnotmatch '\A[a-f0-9]{32}\z' -or $Context.release -cnotmatch '\A[a-f0-9]{40}\z') { return }
+        if (!('ArcBox.PresentationLogon' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace ArcBox {
+    public static class PresentationLogon {
+        [StructLayout(LayoutKind.Sequential)] private struct Luid { public uint Low; public int High; }
+        [StructLayout(LayoutKind.Sequential)] private struct TokenStatistics {
+            public Luid TokenId, AuthenticationId;
+            public long ExpirationTime;
+            public int TokenType, ImpersonationLevel;
+            public uint DynamicCharged, DynamicAvailable, GroupCount, PrivilegeCount;
+            public Luid ModifiedId;
+        }
+        [DllImport("advapi32.dll", SetLastError=true)]
+        private static extern bool GetTokenInformation(IntPtr token, int type, out TokenStatistics value, int size, out int returned);
+        public static string Read(IntPtr token) {
+            TokenStatistics value; int returned, size = Marshal.SizeOf(typeof(TokenStatistics));
+            if (!GetTokenInformation(token, 10, out value, size, out returned) || returned != size) return null;
+            return value.AuthenticationId.High.ToString("x8") + value.AuthenticationId.Low.ToString("x8");
+        }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        $logon = [ArcBox.PresentationLogon]::Read($who.Token)
+        if (!$logon) { return }
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes(
+            "$($Context.labInstanceId)|$($Context.release)|$($Boot.ToString('o'))|$session|$logon"))).ToLowerInvariant()
+    } finally { $who.Dispose() }
+}
+
+function Write-ArcBox07PresentationState([string]$Binding, [ValidateSet('pending','ready','failed')][string]$State,
+    [datetimeoffset]$Started) {
+    $display = Join-Path $env:LOCALAPPDATA 'ArcBox-Presentation'
+    $null = [IO.Directory]::CreateDirectory($display)
+    $pending = Join-Path $display ('.07-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        $record = @{binding=$Binding;state=$State;startedUtc=$Started.UtcDateTime.ToString('o');atUtc=[datetime]::UtcNow.ToString('o')}
+        [IO.File]::WriteAllText($pending, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($pending,(Join-Path $display 'student07-state.json'),$true)
+    } finally { [IO.File]::Delete($pending) }
+}
+
 function Invoke-ArcBox07Probe($Name, $Target, $SessionId) {
     switch ($Name) {
         'rdp-session' {

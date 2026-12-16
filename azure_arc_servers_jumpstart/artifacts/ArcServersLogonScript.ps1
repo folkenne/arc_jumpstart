@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$SqlHelperPath,
     [Parameter(Mandatory)][string]$SqlHelperSha256,
     [Parameter(Mandatory)][pscredential]$WindowsCredential,
-    [Parameter(Mandatory)][scriptblock]$PrepareWorkbook
+    [Parameter(Mandatory)][scriptblock]$PrepareWorkbook,
+    [hashtable]$DeliveryFacts
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -821,6 +822,51 @@ if ($arcFeatures.Failures.Count) {
 }
 
 #az connectedmachine extension create --name MDE.Windows --machine-name $machine.name $Win2k25vmName --resource-group $resourceGroup --publisher "Microsoft.Azure.Security" --type "MDE.Windows" --type-handler-version "1.0" --location $azureLocation --enable-auto-upgrade --no-wait
+
+if ($null -ne $DeliveryFacts) {
+    try {
+        if ($workbookFailure) { $DeliveryFacts.workspace = New-ArcBoxDeliveryObservation failed workspace-or-workbook-failed }
+        elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'workbook.ok') -PathType Leaf) {
+            $DeliveryFacts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
+        }
+        $expectedGuests = $Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName
+        $DeliveryFacts['guest-vms'] = if ($expectedGuests.Count -ne $guestStates.Count) {
+            New-ArcBoxDeliveryObservation not_verified guest-inventory-incomplete
+        } elseif (@($expectedGuests | Where-Object { $guestStates[$_] -cne 'Running' }).Count) {
+            New-ArcBoxDeliveryObservation failed guest-not-running
+        } else { New-ArcBoxDeliveryObservation passed six-guests-running }
+        $DeliveryFacts['linux-access'] = Get-ArcBoxDeliveryLinuxState $guestSessions $addresses
+        $DeliveryFacts['onboarding-boundary'] = Get-ArcBoxDeliveryOnboardingState $guestSessions $WindowsCredential
+        $DeliveryFacts['arc-connected'] = if ($arcConnected.ContainsKey($Win2k25vmName) -and $arcConnected.ContainsKey($Ubuntu01vmName)) {
+            New-ArcBoxDeliveryObservation passed two-arc-connections-observed
+        } else { New-ArcBoxDeliveryObservation not_verified expected-arc-connections-missing }
+        $DeliveryFacts['sql-helpers'] = if (Test-Path -LiteralPath (Join-Path $env:ArcBoxDir 'InstallArcSQLExtensionAtScale.ps1') -PathType Leaf) {
+            New-ArcBoxDeliveryObservation passed sql-helper-staged-and-copy-verified
+        } else { New-ArcBoxDeliveryObservation failed sql-offline-helper-missing }
+        $edition = if ($env:sqlServerEdition -in 'Standard','Enterprise') { $env:sqlServerEdition } else { 'Developer' }
+        $sql = Get-ArcBoxDeliverySql $WindowsCredential $edition
+        if ($sql.state -cin 'sql-query-and-edition-verified','sql-sample-or-edition-unexpected','sql-query-failed' -and $sql.ssms -is [bool]) {
+            $DeliveryFacts['sql-engine'] = New-ArcBoxDeliveryObservation $(if ($sql.state -ceq 'sql-query-and-edition-verified') {'passed'} else {'failed'}) $sql.state
+            $DeliveryFacts['sql-client'] = if ($sql.ssms) { New-ArcBoxDeliveryObservation passed ssms-installed }
+                else { New-ArcBoxDeliveryObservation failed ssms-not-found-in-image }
+        } else {
+            $DeliveryFacts['sql-engine'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
+            $DeliveryFacts['sql-client'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
+        }
+        $proxyProbe = { Test-ArcBoxDeliveryProxy $guestSessions[$ProxyvmName] $addresses[$ProxyvmName] }
+        try {
+            if ($proxyActiveFor07) {
+                $DeliveryFacts.proxy = Invoke-ArcBoxDeliveryProxyRepair $PSScriptRoot $proxyProbe { Start-ArcBoxDeliverySquid $guestSessions[$ProxyvmName] }
+            } else { $DeliveryFacts.proxy = & $proxyProbe }
+        } catch {
+            $DeliveryFacts.proxy = New-ArcBoxDeliveryObservation not_verified proxy-probe-unavailable
+            Write-ArcBoxJournal proxy WARNING 'Factory proxy check could not complete; no remediation success is inferred.' -Failure $_ -Durable
+        }
+    } catch {
+        Write-ArcBoxJournal servers WARNING 'Factory observations are incomplete. Missing checks block delivery, not technical provisioning.' `
+            -Failure $_ -Operation 'Collect factory checks' -Durable
+    }
+}
 
 if ($packageFailures.Count) {
     throw $packageFailures[(@($packageFailures.Keys | Sort-Object)[0])]

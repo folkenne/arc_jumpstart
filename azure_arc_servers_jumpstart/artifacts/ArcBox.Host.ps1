@@ -1549,6 +1549,16 @@ function Publish-ArcBoxDevLive($Row) {
     }
 }
 
+function Get-ArcBoxDevLiveStorageToken {
+    for ($try = 0; $try -lt 2; $try++) {
+        try {
+            $answer = Invoke-ArcBoxDevLiveHttp 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F' GET @{Metadata='true'} $null
+            if ($answer -is [string] -and $answer -cmatch '\A[A-Za-z0-9._-]{30,16384}\z') { return $answer }
+        } catch { }
+    }
+    throw 'Identity unavailable after two attempts.'
+}
+
 function Invoke-ArcBoxDevLiveFlush {
     $live = $script:ArcBoxDevLive
     if (!$live -or [datetime]::UtcNow -lt $live.next) { return }
@@ -1558,13 +1568,7 @@ function Invoke-ArcBoxDevLiveFlush {
         if (!$pending.Count) { return }
         $notice = 'managed-identity-unavailable'
         $token = $null
-        for ($try = 0; $try -lt 2 -and !$token; $try++) {
-            try {
-                $answer = Invoke-ArcBoxDevLiveHttp 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F' GET @{Metadata='true'} $null
-                if ($answer -is [string] -and $answer -cmatch '\A[A-Za-z0-9._-]{30,16384}\z') { $token = $answer }
-            } catch { }
-        }
-        if (!$token) { throw 'Identity unavailable after two attempts.' }
+        $token = Get-ArcBoxDevLiveStorageToken
         $notice = 'blob-write-unavailable'
         $batch = @($pending | Sort-Object Name | Select-Object -First 4)
         foreach ($file in $batch) {
@@ -1604,7 +1608,11 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'c1d87b9367bf611756cbfa1b7909be0f37e08d00ca227d0fb2194699067ce803'
+            Sha256 = 'ca491e2998cb426e1c0145faad940668135d751b2bd73174bd2d3cfe1ac73115'
+        }
+        'ArcBox.LabDelivery.ps1' = @{
+            Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
+            Sha256 = '02f52440581e55ca344a0d6625adda3b195a868d8c477ffa5e1cde4f5e0a8289'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
@@ -1620,7 +1628,7 @@ function Get-ArcBoxScriptPins {
         }
         'Invoke-ArcBoxStudent07.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07.ps1"
-            Sha256 = '1efe5ba19167dda7095f3caadc554006027be5e17b9bfa5b5cff293b5a4605dd'
+            Sha256 = 'a0b1023e9a5e3081ea2d15571dbcb9c00cfdc07736ea712bf4253de599e2399e'
         }
         'student07-profile.v1.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v1.json"
@@ -1628,11 +1636,11 @@ function Get-ArcBoxScriptPins {
         }
         'Invoke-ArcBoxStudent07Observed.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07Observed.ps1"
-            Sha256 = 'f585629e65c77f7360ee0e4601e2a09d16831329f3f834cf4091f6c2a9886cab'
+            Sha256 = '81073dc39b2c2dad7ac8d0103d2945a4e91116de210abc04ec19f96be9b1cb78'
         }
         'student07-profile.v2.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v2.json"
-            Sha256 = '73aff256e6a78561121bb3526c0ea86727c4155367c0d6cabafe75ba28ee10f6'
+            Sha256 = '7486e8e39c90e8ce5f4f50a46513ea6cb6288769f0ac548daa7a787995b565b3'
         }
         'testDefenderForSQL.ps1' = @{
             Uri = "${upstream}testDefenderForSQL.ps1"
