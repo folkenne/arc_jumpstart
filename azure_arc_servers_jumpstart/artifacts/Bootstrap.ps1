@@ -521,6 +521,28 @@ Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presen
         -ErrorAction Stop | Out-Null
 }
 Write-ArcBoxJournal tasks INFO 'Student presentation task registered. It has not run; it waits for student sign-in and is not part of unattended readiness.'
+try {
+    $student07 = Join-Path $Env:ArcBoxDir 'Student07'
+    $null = New-Item -Path $student07 -ItemType Directory -ErrorAction Stop
+    Protect-ArcBoxDirectory -Path $student07 -LabRead
+    $probePath = Join-Path $student07 'Invoke-ArcBoxStudent07Observed.ps1'
+    Receive-ArcBoxPinnedScript $templateBaseUrl 'Invoke-ArcBoxStudent07Observed.ps1' $probePath
+    Receive-ArcBoxPinnedScript $templateBaseUrl 'Invoke-ArcBoxStudent07.ps1' (Join-Path $student07 'Invoke-ArcBoxStudent07.ps1')
+    Receive-ArcBoxPinnedScript $templateBaseUrl 'student07-profile.v2.json' (Join-Path $student07 'student07-profile.v2.json')
+    $studentSid = [Security.Principal.NTAccount]::new($labUser).Translate([Security.Principal.SecurityIdentifier]).Value
+    $instance = @{labInstanceId=[guid]::NewGuid().ToString('N'); release=($templateBaseUrl.Split('/')[5]); studentSid=$studentSid}
+    [IO.File]::WriteAllText((Join-Path $student07 'instance.json'), ($instance | ConvertTo-Json -Compress))
+    $trigger07 = New-ScheduledTaskTrigger -AtLogOn -User $labUser
+    $trigger07.Delay = 'PT1M'
+    $action07 = New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -NonInteractive -File "{0}"' -f $probePath)
+    Register-ScheduledTask -TaskName 'ArcBox-Student07' -TaskPath '\' -Action $action07 -Trigger $trigger07 `
+        -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive -RunLevel Limited) `
+        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)) `
+        -ErrorAction Stop | Out-Null
+    Write-ArcBoxJournal tasks INFO 'Student 07 observation task registered; no learner check has run.'
+} catch {
+    Write-ArcBoxJournal tasks WARNING 'Student 07 collector is not available; student acceptance remains unverified.' -Milestone
+}
 Write-ArcBoxHostEvent tasks ok
 
 $stage = 'features'

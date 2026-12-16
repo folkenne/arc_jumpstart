@@ -1604,7 +1604,7 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'f7020e147bd40bc4b0877ea43b4b3e17026db331c04b8c222664758cffbbfbd0'
+            Sha256 = 'c1d87b9367bf611756cbfa1b7909be0f37e08d00ca227d0fb2194699067ce803'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
@@ -1617,6 +1617,22 @@ function Get-ArcBoxScriptPins {
         'ArcBox.LinuxShell.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LinuxShell.sh"
             Sha256 = '1b0eb70ca014aa20c016ea16aca5475b2f393a1faf724b7101011a64e6fc0cb8'
+        }
+        'Invoke-ArcBoxStudent07.ps1' = @{
+            Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07.ps1"
+            Sha256 = '1efe5ba19167dda7095f3caadc554006027be5e17b9bfa5b5cff293b5a4605dd'
+        }
+        'student07-profile.v1.json' = @{
+            Uri = "${TemplateBaseUrl}artifacts/student07-profile.v1.json"
+            Sha256 = '62befbcd60801d19729d8706430d4e80836021adbe2e546ad652a2f6d802d87b'
+        }
+        'Invoke-ArcBoxStudent07Observed.ps1' = @{
+            Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07Observed.ps1"
+            Sha256 = 'f585629e65c77f7360ee0e4601e2a09d16831329f3f834cf4091f6c2a9886cab'
+        }
+        'student07-profile.v2.json' = @{
+            Uri = "${TemplateBaseUrl}artifacts/student07-profile.v2.json"
+            Sha256 = '73aff256e6a78561121bb3526c0ea86727c4155367c0d6cabafe75ba28ee10f6'
         }
         'testDefenderForSQL.ps1' = @{
             Uri = "${upstream}testDefenderForSQL.ps1"

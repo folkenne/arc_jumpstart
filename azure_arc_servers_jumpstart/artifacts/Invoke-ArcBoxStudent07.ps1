@@ -1,0 +1,151 @@
+#requires -Version 7.0
+param()
+$ErrorActionPreference = 'Stop'
+
+function New-ArcBox07Result($State, $Code) {
+    [ordered]@{state = $State; proof = [ordered]@{code = $Code}}
+}
+
+function Invoke-ArcBox07Probe($Name, $Target, $SessionId) {
+    switch ($Name) {
+        'rdp-session' {
+            if (!('ArcBox.Student07Session' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace ArcBox {
+    public static class Student07Session {
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        private static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int type, out IntPtr data, out int bytes);
+        [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr data);
+        public static int Protocol(int session) {
+            IntPtr data;
+            int bytes;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero,session,16,out data,out bytes)) { return -1; }
+            try { return bytes >= 2 ? Marshal.ReadInt16(data) : -1; }
+            finally { WTSFreeMemory(data); }
+        }
+    }
+}
+'@
+            }
+            $protocol = [ArcBox.Student07Session]::Protocol($SessionId)
+            if ($protocol -eq 2) { return New-ArcBox07Result passed 'rdp-session-observed' }
+            return New-ArcBox07Result not_verified 'rdp-session-not-observed'
+        }
+        'windows-shortcuts' {
+            $programs = [Environment]::GetFolderPath('CommonPrograms')
+            $shell = New-Object -ComObject WScript.Shell
+            $expected = @{
+                'ArcBox - PuTTY.lnk' = (Join-Path $env:ProgramFiles 'ArcBox PuTTY\putty.exe')
+                'ArcBox - Windows Terminal.lnk' = (Join-Path $env:ProgramFiles 'ArcBox Windows Terminal\WindowsTerminal.exe')
+            }
+            foreach ($name in $expected.Keys) {
+                $path = Join-Path $programs $name
+                if (!(Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop)) {
+                    return New-ArcBox07Result failed 'shortcut-missing-or-unexpected'
+                }
+                $link = $shell.CreateShortcut($path)
+                if ($link.TargetPath -ine $expected[$name] -or $link.Arguments -or
+                    !(Test-Path -LiteralPath $expected[$name] -PathType Leaf -ErrorAction Stop)) {
+                    return New-ArcBox07Result failed 'shortcut-missing-or-unexpected'
+                }
+            }
+            return New-ArcBox07Result passed 'shortcut-targets-observed'
+        }
+        'windows-profiles-staged' {
+            $required = (Join-Path $PSHOME 'Profile.ps1'),
+                        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Profile.ps1')
+            foreach ($path in $required) {
+                if (!(Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop)) {
+                    return New-ArcBox07Result failed 'profile-file-missing'
+                }
+                $stream = [IO.File]::OpenRead($path)
+                try {
+                    if ($stream.Length -eq 0) { return New-ArcBox07Result failed 'profile-file-missing' }
+                } finally { $stream.Dispose() }
+            }
+            return New-ArcBox07Result passed 'profile-files-readable'
+        }
+        'windows-presentation-settings' {
+            $formats = Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\International'
+            $desktop = Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop'
+            $overlay = Join-Path ([IO.Path]::GetTempPath()) 'BGInfo.bmp'
+            if ($formats.sTimeFormat -cne 'HH:mm:ss' -or $formats.sShortTime -cne 'HH:mm' -or
+                $desktop.Wallpaper -ine $overlay -or !(Test-Path -LiteralPath $overlay -PathType Leaf -ErrorAction Stop)) {
+                return New-ArcBox07Result failed 'expected-presentation-settings-missing'
+            }
+            return New-ArcBox07Result passed 'profile-presentation-settings-observed'
+        }
+        'vm-running' {
+            if (!(Get-Command Get-VM -Module Hyper-V -ErrorAction Ignore)) {
+                return New-ArcBox07Result not_verified 'vm-inventory-unavailable'
+            }
+            $vm = @(Hyper-V\Get-VM -ErrorAction Stop | Where-Object { $_.Name -ieq $Target })
+            if ($vm.Count -ne 1 -or $vm[0].State -ne 'Running') {
+                return New-ArcBox07Result failed 'vm-not-running-or-missing'
+            }
+            return New-ArcBox07Result passed 'vm-running-observed'
+        }
+        default { throw 'Unknown ArcBox 07 probe.' }
+    }
+}
+
+function New-ArcBox07Report($Profile, $Context, [int]$SessionId, [bool]$StudentContext, [scriptblock]$Probe) {
+    $start = $null
+    $checks = @(foreach ($spec in $Profile.checks) {
+        foreach ($target in $spec.targets) {
+            $began = $ended = $null
+            if (!$StudentContext) {
+                $result = New-ArcBox07Result not_run 'student-context-not-attested'
+            } elseif (!$spec.probe) {
+                $result = New-ArcBox07Result not_run 'student-probe-not-implemented'
+            } else {
+                $began = [datetime]::UtcNow.ToString('o')
+                if (!$start) { $start = $began }
+                try { $result = & $Probe $spec.probe $target $SessionId }
+                catch { $result = New-ArcBox07Result not_verified 'probe-unavailable' }
+                $ended = [datetime]::UtcNow.ToString('o')
+            }
+            [ordered]@{stageId=$spec.stageId;checkId=$spec.checkId;targetId=$target;startedUtc=$began;
+                completedUtc=$ended;state=$result.state;proof=$result.proof}
+        }
+    })
+    $verdict = if ('failed' -cin $checks.state) { 'failed' }
+               elseif (@($checks | Where-Object state -CNE 'passed').Count) { 'not_verified' }
+               else { 'passed' }
+    [ordered]@{schemaVersion=1;kind='arcbox-student-07';profile=$Profile.profile;profileVersion=$Profile.profileVersion;
+        labInstanceId=$Context.labInstanceId;release=$Context.release;evaluationId=[guid]::NewGuid().ToString('N');
+        perspective=$(if ($StudentContext) {'student-session'} else {'unverified'});
+        startedUtc=$start;completedUtc=[datetime]::UtcNow.ToString('o');verdict=$verdict;checks=$checks}
+}
+
+function Invoke-ArcBox07Session {
+    $context = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'instance.json') | ConvertFrom-Json
+    $ready = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'worker-finished.json') | ConvertFrom-Json
+    $profile = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'student07-profile.v1.json') | ConvertFrom-Json
+    if ($context.labInstanceId -cnotmatch '\A[a-f0-9]{32}\z' -or $context.release -cnotmatch '\A[a-f0-9]{40}\z' -or
+        $context.labInstanceId -cne $ready.labInstanceId -or $context.release -cne $ready.release -or
+        $profile.profile -cne 'ITPro' -or $profile.profileVersion -cne 'itpro-initial-v1') {
+        throw 'ArcBox 07 lab identity or worker checkpoint does not match.'
+    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if ($identity.User.Value -cne $context.studentSid -or $sessionId -le 0 -or
+        $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'ArcBox 07 requires the delivered non-elevated interactive lab account.'
+    }
+    $folder = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ArcBox\Acceptance07'
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $output = Join-Path $folder "$($context.labInstanceId).json"
+    if ([IO.File]::Exists($output)) { return }
+    $report = New-ArcBox07Report $profile $context $sessionId $true ${function:Invoke-ArcBox07Probe}
+    $temp = Join-Path $folder ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temp, (($report | ConvertTo-Json -Depth 10) + "`n"), [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temp, $output, $false)
+    } finally { [IO.File]::Delete($temp) }
+}
+
+if ($MyInvocation.InvocationName -ne '.') { Invoke-ArcBox07Session }

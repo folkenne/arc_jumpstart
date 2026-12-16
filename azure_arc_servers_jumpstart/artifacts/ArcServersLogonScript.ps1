@@ -453,6 +453,7 @@ foreach ($guest in @(
     }
 }
 
+$proxyActiveFor07 = $false
 # Load the baseline allowlist; the student still adds the Gateway URL and restarts Squid.
 function Complete-ArcBoxProxySetup {
     param($ProxySessions)
@@ -721,6 +722,7 @@ Receive-ArcBoxGuestBranches $pendingGuests {
                 Complete-ArcBoxGuestLabPackage $Branch
                 if ($Name -ceq $ProxyvmName) {
                     Complete-ArcBoxProxySetup $session
+                    $proxyActiveFor07 = $true
                 } else {
                     Complete-ArcBoxUbuntuSetup $Name $session
                 }
@@ -825,6 +827,27 @@ if ($packageFailures.Count) {
 }
 if ($featureFailure) { throw $featureFailure }
 if ($workbookFailure) { throw $workbookFailure }
+
+if (Test-Path -LiteralPath (Join-Path $Env:ArcBoxDir 'Student07\instance.json') -PathType Leaf) {
+    $pendingBaseline = Join-Path $PSScriptRoot ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        $baseline = @{
+            run = [Environment]::GetEnvironmentVariable('ArcBoxRunId', 'Machine')
+            attempt = [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')
+            release = ($artifactBase.Split('/')[5])
+            observedUtc = [datetime]::UtcNow.ToString('o')
+            proxyActive = $proxyActiveFor07
+            arcConnected = @(
+                if ($arcConnected.ContainsKey($Win2k25vmName)) { 'arcbox-win2k25' }
+                if ($arcConnected.ContainsKey($Ubuntu01vmName)) { 'arcbox-ubuntu-01' }
+            )
+        }
+        [IO.File]::WriteAllText($pendingBaseline, ($baseline | ConvertTo-Json -Compress))
+        [IO.File]::Move($pendingBaseline, (Join-Path $PSScriptRoot 'student07-baseline.json'), $true)
+    } catch {
+        Write-ArcBoxJournal servers WARNING 'The Student 07 initial baseline was not recorded.' -Durable
+    } finally { [IO.File]::Delete($pendingBaseline) }
+}
 
 } finally {
     foreach ($branch in $pendingGuests.Values) {

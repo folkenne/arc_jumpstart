@@ -178,6 +178,47 @@ try {
     [IO.File]::Move((Join-Path $work 'post-reboot.pending'), (Join-Path $work 'post-reboot.ok'))
     Write-ArcBoxHostEvent post-reboot ok
     Write-ArcBoxJournal post-reboot INFO 'SYSTEM completion marker written for this attempt and boot. The six-guest handoff still requires independent verification.'
+    $student07 = 'C:\ArcBox\Student07'
+    if (Test-Path -LiteralPath (Join-Path $student07 'instance.json') -PathType Leaf) {
+        $pending07 = Join-Path $student07 ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            $instance = Get-Content -Raw -LiteralPath (Join-Path $student07 'instance.json') | ConvertFrom-Json
+            if ($instance.release -cne $release -or $instance.labInstanceId -cnotmatch '\A[a-f0-9]{32}\z') {
+                throw 'Foreign Student07 instance.'
+            }
+            $marker07 = @{labInstanceId=$instance.labInstanceId;release=$release;completedUtc=$finished}
+            $baselinePath = Join-Path $work 'student07-baseline.json'
+            if (Test-Path -LiteralPath $baselinePath -PathType Leaf) {
+                try {
+                    $file = Get-Item -LiteralPath $baselinePath -Force -ErrorAction Stop
+                    if ($file.Length -gt 1024 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw 'Unexpected Student07 baseline source.'
+                    }
+                    $source = Get-Content -Raw -LiteralPath $baselinePath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                    if ($source.run -cne $completion.run -or $source.attempt -cne $attempt -or $source.release -cne $release -or
+                        !$source.observedUtc -or [datetimeoffset]$source.observedUtc -lt [datetimeoffset]$boot -or
+                        [datetimeoffset]$source.observedUtc -gt [datetimeoffset]$finished -or $source.proxyActive -isnot [bool] -or
+                        $source.arcConnected -isnot [array] -or
+                        @($source.arcConnected | Where-Object { $_ -cnotin 'arcbox-win2k25','arcbox-ubuntu-01' }).Count) {
+                        throw 'Student07 baseline is foreign or outside this boot.'
+                    }
+                    $marker07.baseline = @{
+                        observedUtc = ([datetimeoffset]$source.observedUtc).UtcDateTime.ToString('o')
+                        proxyActive = $source.proxyActive
+                        arcConnected = @($source.arcConnected | Sort-Object -Unique)
+                    }
+                } catch {
+                    Write-ArcBoxJournal post-reboot WARNING 'Student 07 baseline could not be linked to this worker.' -Durable
+                }
+            }
+            [IO.File]::WriteAllText($pending07, ($marker07 | ConvertTo-Json -Compress))
+            [IO.File]::Move($pending07, (Join-Path $student07 'worker-finished.json'), $false)
+        } catch {
+            Write-ArcBoxJournal post-reboot WARNING 'Student 07 checkpoint unavailable; no learner check is inferred.'
+        } finally {
+            [IO.File]::Delete($pending07)
+        }
+    }
 } catch {
     Write-ArcBoxJournal post-reboot ERROR 'SYSTEM worker stopped. Unreached or externally dispatched stages are not verified; inspect the worker log and checkpoints.' `
         -Failure $_ -Operation 'SYSTEM startup worker' -LastConfirmed 'See the last completed checkpoint for this attempt.'
