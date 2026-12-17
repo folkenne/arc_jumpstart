@@ -1476,8 +1476,11 @@ function Send-ArcBoxDevLiveBlob($Live, [string]$Name, [byte[]]$Bytes, [string]$T
     finally { $headers.Remove('Authorization') }
 }
 
-function Write-ArcBoxDevLiveBytes([string]$Path, [byte[]]$Bytes) {
-    if (Test-Path -LiteralPath $Path) { return }
+function Write-ArcBoxDevLiveBytes([string]$Path, [byte[]]$Bytes, [switch]$RequireNew) {
+    if (Test-Path -LiteralPath $Path) {
+        if ($RequireNew) { throw 'The private record already exists; preserve the first result.' }
+        return
+    }
     $partial = "$Path.partial"
     if ((Test-Path -LiteralPath $partial) -and
         ((Get-Item -LiteralPath $partial -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -1487,6 +1490,22 @@ function Write-ArcBoxDevLiveBytes([string]$Path, [byte[]]$Bytes) {
     try { $handle.Write($Bytes,0,$Bytes.Length); $handle.Flush($true) }
     finally { $handle.Dispose() }
     [IO.File]::Move($partial,$Path)
+}
+
+function Read-ArcBoxPrivateRecord([string]$Path, [int]$Limit = 4096) {
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return }
+    if ($item -isnot [IO.FileInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $item.Length -le 0 -or $item.Length -gt $Limit) { throw 'Invalid private state record.' }
+    $record = [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop
+    if ($record -isnot [System.Collections.IDictionary]) { throw 'Invalid private state shape.' }
+    $record
+}
+
+function Write-ArcBoxPrivateRecord([string]$Path, [System.Collections.IDictionary]$Record) {
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $Record -Depth 8 -Compress))
+    if ($bytes.Length -gt 4096) { throw 'Private state exceeds its size bound.' }
+    Write-ArcBoxDevLiveBytes $Path $bytes -RequireNew
 }
 
 function Save-ArcBoxDevLiveReceipt($Live,[string]$Name,[byte[]]$Bytes,[ValidateSet(201,412)][int]$Status,[string]$Hash) {
@@ -1608,11 +1627,15 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'ca491e2998cb426e1c0145faad940668135d751b2bd73174bd2d3cfe1ac73115'
+            Sha256 = '4efed55a2a79a4021ccadc824ae300fd5319080ede18051c53165f2c962c7eea'
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
-            Sha256 = '02f52440581e55ca344a0d6625adda3b195a868d8c477ffa5e1cde4f5e0a8289'
+            Sha256 = '64b680b6fe04da1cb9b64f727a7d2895a97c1c8592749000bc8d4f6d05f4dcac'
+        }
+        'MonitorWorkbookLogonScript.ps1' = @{
+            Uri = "${TemplateBaseUrl}artifacts/MonitorWorkbookLogonScript.ps1"
+            Sha256 = '94df2ff2cb4033268e2b3c2d7c98acaff7fc98e873015bf81c460c22a773f406'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
@@ -2053,7 +2076,7 @@ function Initialize-ArcBoxDataDrive {
 
 function Get-ArcBoxPowerShellRelease {
     @{
-        approvedVersions = @('7.6.10','7.6.11')
+        minimumRuntimeVersion = [version]'7.6.10'
         installVersion = '7.6.11'
         installerSha256 = '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87'
     }
@@ -2064,17 +2087,31 @@ function Get-ArcBoxMachinePowerShellPath {
 }
 
 function Test-ArcBoxPowerShellRuntime([string]$Version, [string]$Architecture, [string]$Executable) {
-    $Version -cin (Get-ArcBoxPowerShellRelease).approvedVersions -and
-        $Architecture -ceq 'X64' -and $Executable -ieq (Get-ArcBoxMachinePowerShellPath)
+    if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or
+        $Architecture -cne 'X64' -or $Executable -ine (Get-ArcBoxMachinePowerShellPath)) { return $false }
+    [version]$parsed = $null
+    if (![version]::TryParse($Version, [ref]$parsed) -or $parsed.ToString() -cne $Version) { return $false }
+    $minimum = (Get-ArcBoxPowerShellRelease).minimumRuntimeVersion
+    # Accept servicing patches on the qualified LTS line, not a new PowerShell/.NET feature line.
+    $parsed.Major -eq $minimum.Major -and $parsed.Minor -eq $minimum.Minor -and $parsed -ge $minimum
+}
+
+function Assert-ArcBoxPowerShellRuntime([string]$Version, [string]$Architecture, [string]$Executable, [string]$Reason = 'ps-probe') {
+    if (Test-ArcBoxPowerShellRuntime $Version $Architecture $Executable) { return }
+    $minimum = (Get-ArcBoxPowerShellRelease).minimumRuntimeVersion
+    $line = "$($minimum.Major).$($minimum.Minor).x"
+    $observed = Get-ArcBoxVersionToken $Version
+    if (!$observed) { $observed = 'unknown' }
+    $arch = if ($Architecture -cin 'X86','X64','Arm','Arm64') { $Architecture } else { 'unknown' }
+    $machinePath = $Executable -ieq (Get-ArcBoxMachinePowerShellPath)
+    Stop-ArcBoxHostStep $Reason "Expected stable PowerShell $line (minimum $minimum), x64 at the machine-wide path. Observed version: $observed; architecture: $arch; machine path matches: $machinePath."
 }
 
 function Assert-ArcBoxCurrentPowerShell([string]$Reason = 'ps-probe') {
     $process = [Diagnostics.Process]::GetCurrentProcess()
     try {
-        if (!(Test-ArcBoxPowerShellRuntime $PSVersionTable.PSVersion.ToString() `
-                ([string][Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture) $process.MainModule.FileName)) {
-            Stop-ArcBoxHostStep $Reason 'Expected a reviewed x64 PowerShell engine at the machine-wide provisioning path.'
-        }
+        Assert-ArcBoxPowerShellRuntime $PSVersionTable.PSVersion.ToString() `
+            ([string][Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture) $process.MainModule.FileName $Reason
     } finally { $process.Dispose() }
 }
 
@@ -2098,7 +2135,8 @@ function Get-ArcBoxMachinePowerShellVersion([string]$Path) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
     $version = Get-ArcBoxToolVersion $Path "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded" `
         '\A(?<version>[0-9]+\.[0-9]+\.[0-9]+)\|X64\z' -TimeoutMilliseconds 30000
-    if (!(Test-ArcBoxPowerShellRuntime $version 'X64' $exe.FullName)) { throw 'Installed PowerShell failed the reviewed x64 runtime probe.' }
+    if (!$version) { Stop-ArcBoxHostStep ps-probe 'Installed PowerShell did not report a stable x64 runtime.' }
+    Assert-ArcBoxPowerShellRuntime $version 'X64' $exe.FullName
     $version
 }
 
@@ -2323,23 +2361,25 @@ function Get-ArcBoxHyperVStep {
         if ([datetimeoffset]::Parse($Boot) -le $installBoot) {
             throw 'Hyper-V installation is recorded, but a subsequent boot is not verified.'
         }
+        if (!(Test-Path -LiteralPath $started -PathType Leaf) -or
+            [IO.File]::ReadAllText($started) -cne [IO.File]::ReadAllText($done) -or
+            !(Get-WindowsFeature -Name Hyper-V -ErrorAction Stop).Installed -or
+            (Get-ArcBoxHyperVBcd).effective -ne 'Auto') {
+            throw 'The recorded Hyper-V installation no longer matches the running host.'
+        }
         Write-ArcBoxJournal features INFO 'Servicing state after the Hyper-V installation reboot.' `
             -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot;servicing=(Get-ArcBoxHyperVServicing)} -DetailedOnly -Durable
         return 'continue'
     }
     if (Test-Path -LiteralPath $started) { throw 'Hyper-V installation was interrupted or failed. Do not reinstall automatically.' }
-    $until = [datetimeoffset]::UtcNow.AddMinutes(30)
     if ($Resume) {
         $intent = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
-        $until = [datetimeoffset]$intent.untilUtc
-        if ($intent.phase -cnotin 'servicing','bcd' -or [datetimeoffset]$Boot -le [datetimeoffset]$intent.boot -or
-            [datetimeoffset]::UtcNow -ge $until) {
-            throw 'The bounded SYSTEM pre-install resume requires a new boot before its deadline.'
+        if (!$intent.boot -or $intent.phase -cnotin 'servicing','bcd' -or [datetimeoffset]$Boot -le [datetimeoffset]$intent.boot) {
+            throw 'The SYSTEM pre-install transition requires a boot later than its recorded intent.'
         }
         if (Test-Path -LiteralPath $second) {
             $bcdIntent = [IO.File]::ReadAllText($second) | ConvertFrom-Json
-            if ($intent.phase -cne 'servicing' -or $bcdIntent.phase -cne 'bcd' -or
-                [datetimeoffset]$bcdIntent.untilUtc -ne $until -or
+            if ($intent.phase -cne 'servicing' -or $bcdIntent.phase -cne 'bcd' -or !$bcdIntent.boot -or
                 [datetimeoffset]$bcdIntent.boot -le [datetimeoffset]$intent.boot -or
                 [datetimeoffset]$Boot -le [datetimeoffset]$bcdIntent.boot) {
                 throw 'The bounded BCD continuation requires a new boot after servicing.'
@@ -2373,8 +2413,8 @@ function Get-ArcBoxHyperVStep {
     $servicingPending = $servicing.Values -contains $true
     $bcdWriteRequired = $bcd.effective -ne 'Auto'
     if ($servicingPending) {
-        if ($Resume) { throw 'Servicing still requires a restart after the permitted servicing reboot.' }
-        $servicingIntent = @{phase='servicing';boot=$Boot;untilUtc=$until.ToString('o')}
+        if ($Resume) { return 'servicing-pending' }
+        $servicingIntent = @{phase='servicing';boot=$Boot}
         Write-ArcBoxHyperVMarker $pending ($servicingIntent | ConvertTo-Json -Compress)
         Write-ArcBoxJournal reboot INFO 'Hyper-V installation and any BCD change are deferred until servicing has restarted.' -Durable
         return 'servicing-reboot'
@@ -2387,7 +2427,7 @@ function Get-ArcBoxHyperVStep {
     $loader = Get-ArcBoxHyperVLoaderId '{current}'
     $nextLoader = Get-ArcBoxHyperVLoaderId '{default}'
     if ($loader -ine $nextLoader) { throw 'The current and default BCD loaders differ; no write was attempted.' }
-    $bcdIntent = @{phase='bcd';boot=$Boot;untilUtc=$until.ToString('o');loader=$loader;writeReceipt=[guid]::NewGuid().ToString('N')}
+    $bcdIntent = @{phase='bcd';boot=$Boot;loader=$loader;writeReceipt=[guid]::NewGuid().ToString('N')}
     $intentPath = if ($Resume) {$second} else {$pending}
     Write-ArcBoxHyperVMarker $intentPath ($bcdIntent | ConvertTo-Json -Compress)
     Invoke-ArcBoxOperation features 'Set Hyper-V BCD launch type' 'Windows boot loader' {
@@ -2470,12 +2510,90 @@ function Save-ArcBoxHyperVServerManagerEvidence([string]$Work, [datetime]$Start,
     }
 }
 
-function Register-ArcBoxClientReboot([ValidateSet('ArcBoxClientReboot','ArcBoxHyperVBcdReboot','ArcBoxHyperVReboot')][string]$TaskName) {
+function New-ArcBoxRebootWitness([ValidatePattern('\A[a-f0-9]{32}\z')][string]$Nonce) {
+    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+    try {
+        $path = "SOFTWARE\ArcBox-DeferredReboot-$Nonce"
+        $existing = $registry.OpenSubKey($path)
+        if ($existing) {
+            $existing.Dispose()
+            throw 'The deferred reboot boot witness already exists.'
+        }
+        # A volatile HKLM key survives clock changes, not a new Windows boot.
+        $key = $registry.CreateSubKey($path,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+            [Microsoft.Win32.RegistryOptions]::Volatile)
+        try {
+            $key.SetValue('Nonce',$Nonce,[Microsoft.Win32.RegistryValueKind]::String)
+            if ($key.GetValue('Nonce') -cne $Nonce) { throw 'Deferred reboot boot witness did not verify.' }
+        } finally { $key.Dispose() }
+    } finally { $registry.Dispose() }
+}
+
+function Get-ArcBoxDeferredRebootCommand([ValidatePattern('\A[a-f0-9]{32}\z')][string]$Nonce, [string]$ReceiptPath) {
+    $receipt = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($ReceiptPath))
+    $text = @'
+$ErrorActionPreference = 'Stop'
+$registry = $key = $null
+$nonce = '@NONCE@'
+$path = "SOFTWARE\ArcBox-DeferredReboot-$nonce"
+$reason = 'boot-witness-unreadable'
+try {
+    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+    $key = $registry.OpenSubKey($path)
+    if (!$key) { $reason = 'boot-witness-absent' }
+    elseif ($key.GetValue('Nonce') -cne $nonce) { $reason = 'boot-witness-mismatch' }
+    else {
+        $reason = 'boot-witness-not-consumed'
+        $key.Dispose()
+        $key = $null
+        $registry.DeleteSubKey($path,$true)
+        $reason = $null
+    }
+} catch {
+    Write-Warning 'Deferred reboot boot witness could not be verified and consumed.'
+} finally {
+    if ($key) { $key.Dispose() }
+    if ($registry) { $registry.Dispose() }
+}
+if ($reason) {
+    try {
+        $receipt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@RECEIPT@'))
+        if (![IO.File]::Exists($receipt)) {
+            $partial = "$receipt.$([guid]::NewGuid().ToString('N')).tmp"
+            try {
+                $row = @{kind='arcbox-deferred-reboot-refused'; reason=$reason; observedUtc=[datetime]::UtcNow.ToString('o')}
+                [IO.File]::WriteAllText($partial,($row | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+                [IO.File]::Move($partial,$receipt)
+            } finally { [IO.File]::Delete($partial) }
+        }
+    } catch { Write-Warning 'The private deferred reboot refusal could not be written.' }
+    Write-Error "Deferred reboot refused: $reason." -ErrorAction Continue
+    exit 1
+}
+& "$env:SystemRoot\System32\shutdown.exe" /r /t 0
+exit $LASTEXITCODE
+'@
+    $text.Replace('@NONCE@',$Nonce).Replace('@RECEIPT@',$receipt)
+}
+
+function Register-ArcBoxClientReboot {
+    param([ValidateSet('ArcBoxClientReboot','ArcBoxHyperVBcdReboot','ArcBoxHyperVReboot')][string]$TaskName,
+        [string]$Work, [string]$Boot)
+    $prepared = [datetimeoffset]::MinValue
+    if (![datetimeoffset]::TryParse($Boot,[ref]$prepared)) {
+        throw 'The prepared boot metadata is missing or invalid.'
+    }
+    Write-ArcBoxHyperVMarker (Join-Path $Work "$TaskName.claim") $Boot
+    $nonce = [guid]::NewGuid().ToString('N')
+    New-ArcBoxRebootWitness $nonce
     $at = (Get-Date).AddMinutes(2)
     $trigger = New-ScheduledTaskTrigger -Once -At $at
     $trigger.EndBoundary = $at.AddMinutes(5).ToString('s')
-    $settings = New-ScheduledTaskSettingsSet -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 1)
-    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\shutdown.exe" -Argument '/r /t 0'
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 1)
+    $command = Get-ArcBoxDeferredRebootCommand $nonce (Join-Path $Work "$TaskName.boot-guard.json")
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+        -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
     Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -User SYSTEM -RunLevel Highest -Trigger $trigger `
         -Action $action -Settings $settings -ErrorAction Stop | Out-Null
 }
@@ -2572,12 +2690,15 @@ function Get-ArcBoxLinuxKnownHost {
 }
 
 function New-ArcBoxLinuxSshOptions {
-    param([string]$Name, [string]$Address, [string]$PrivateKey)
+    param([string]$Name, [string]$Address, [string]$PrivateKey, [switch]$RequireKnownHost)
     $PSNativeCommandUseErrorActionPreference = $false
     $dir = Split-Path -Parent $PrivateKey
     $pin = Join-Path $dir "$Name-known_hosts"
     $empty = Join-Path $dir 'empty-ssh-config'
     $knownKey = Get-ArcBoxLinuxKnownHost $Name $Address $pin
+    if ($RequireKnownHost -and !$knownKey) {
+        Stop-ArcBoxHostStep guest-access "The existing SSH host pin is required for $Name."
+    }
     $firstCheck = if ($knownKey) { 'yes' } else { 'accept-new' }
     $options = @{
         UserKnownHostsFile = $pin; GlobalKnownHostsFile = $empty; HashKnownHosts = 'no'

@@ -357,8 +357,8 @@ try {
 } catch {
     Write-ArcBoxJournal artifacts WARNING 'Desktop assets did not finish preparing. Unattended provisioning continues.' -Failure $_ -Milestone
 }
-Save-ArcBoxBootstrapArtifact 'MonitorWorkbookLogonScript.ps1' (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
-Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbook.parameters.json' "$Env:ArcBoxDir\mgmtMonitorWorkbook.parameters.json"
+Receive-ArcBoxPinnedScript $templateBaseUrl 'MonitorWorkbookLogonScript.ps1' (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
+Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbook.parameters.json' (Join-Path $work 'mgmtMonitorWorkbook.parameters.json')
 Save-ArcBoxBootstrapArtifact 'monitoring/arc-inventory-workbook.json' "$Env:ArcBoxDir\arc-inventory-workbook.json"
 Save-ArcBoxBootstrapArtifact 'monitoring/arc-osperformance-workbook.json' "$Env:ArcBoxDir\arc-osperformance-workbook.json"
 Save-ArcBoxBootstrapArtifact 'LogInstructions.txt' "$Env:ArcBoxLogsDir\LogInstructions.txt"
@@ -372,7 +372,7 @@ Save-ArcBoxBootstrapArtifact 'whitelist.txt' "$Env:ArcBoxDir\whitelist.txt"
 Save-ArcBoxBootstrapArtifact 'ct.txt' "$Env:ArcBoxDir\ct.txt"
 
 # Workbook template
-Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbookITPro.json' "$Env:ArcBoxDir\mgmtMonitorWorkbook.json"
+Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbookITPro.json' (Join-Path $work 'mgmtMonitorWorkbook.json')
 
 Write-Host "Fetching Artifacts"
 Save-ArcBoxBootstrapArtifact 'installArcAgent.ps1' "$Env:ArcBoxDir\agentScript\installArcAgent.ps1"
@@ -603,7 +603,7 @@ Invoke-ArcBoxOperation reboot 'Save prepared boot checkpoint' 'PreparedOnBoot.tx
     Set-Content -LiteralPath $bootMarker -Value $clientBoot -Encoding ASCII
 }
 Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxClientReboot' {
-    Register-ArcBoxClientReboot -TaskName 'ArcBoxClientReboot'
+    Register-ArcBoxClientReboot -TaskName 'ArcBoxClientReboot' -Work $work -Boot $clientBoot
 }
 Write-ArcBoxHostEvent reboot requested
 if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {

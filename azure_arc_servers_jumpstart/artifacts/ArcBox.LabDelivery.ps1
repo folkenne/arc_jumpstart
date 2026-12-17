@@ -30,13 +30,16 @@ function New-ArcBoxDeliveryObservation([ValidateSet('passed','failed','not_verif
     [ordered]@{status=$Status; code=$Code; observedUtc=[datetime]::UtcNow.ToString('o')}
 }
 
-function New-ArcBoxDeliveryReport($Binding, [hashtable]$Facts, [ValidateSet('succeeded','failed')][string]$Provisioning) {
+function New-ArcBoxDeliveryReport($Binding, [hashtable]$Facts, [ValidateSet('succeeded','failed')][string]$Provisioning,
+    [switch]$Recovered) {
     if ($Binding.runId -cnotmatch '\A[a-f0-9]{32}\z' -or $Binding.attemptId -cnotmatch '\A[a-f0-9]{32}\z' -or
         $Binding.release -cnotmatch '\A[a-f0-9]{40}\z' -or $Binding.workerInstance -cnotmatch '\A[a-f0-9]{32}\z' -or
         $Binding.bootUtc -cnotmatch 'Z\z' -or [datetimeoffset]$Binding.bootUtc -gt [datetimeoffset]::UtcNow) {
         throw 'Lab delivery report does not match a valid attempt and boot.'
     }
-    $Facts.provisioning = if ($Provisioning -ceq 'succeeded') { New-ArcBoxDeliveryObservation passed worker-completed }
+    $Facts.provisioning = if ($Provisioning -ceq 'succeeded') {
+        New-ArcBoxDeliveryObservation passed $(if ($Recovered) {'technical-completion-proof-verified'} else {'worker-completed'})
+    }
         else { New-ArcBoxDeliveryObservation failed worker-failed }
     $checks = @(foreach ($spec in Get-ArcBoxDeliveryCatalog) {
         $fact = switch ($spec.id) {
@@ -61,7 +64,7 @@ function New-ArcBoxDeliveryReport($Binding, [hashtable]$Facts, [ValidateSet('suc
         blockingChecks=$blockers; studentExperience='not_tested'; checks=$checks}
 }
 
-function Get-ArcBoxDeliveryClientFacts([hashtable]$Facts) {
+function Get-ArcBoxDeliveryClientFacts([hashtable]$Facts, [switch]$ColdRecovery) {
     try {
         $key = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -ErrorAction Stop
         $cfg = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -ErrorAction Stop
@@ -69,9 +72,11 @@ function Get-ArcBoxDeliveryClientFacts([hashtable]$Facts) {
         $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {
             $_.LocalPort -eq 3389 -and $_.OwningProcess -eq $svc.ProcessId
         })
-        $Facts['rdp-local'] = if ($key.fDenyTSConnections -eq 0 -and $cfg.PortNumber -eq 3389 -and
-            $cfg.UserAuthentication -eq 1 -and $svc.State -ceq 'Running' -and $listen.Count) {
+        $configured = $key.fDenyTSConnections -eq 0 -and $cfg.PortNumber -eq 3389 -and $cfg.UserAuthentication -eq 1
+        $Facts['rdp-local'] = if ($configured -and $svc.State -ceq 'Running' -and $listen.Count) {
             New-ArcBoxDeliveryObservation passed rdp-listener-and-nla
+        } elseif ($configured -and $ColdRecovery) {
+            New-ArcBoxDeliveryObservation not_verified rdp-listener-readback-unavailable
         } else { New-ArcBoxDeliveryObservation failed rdp-local-configuration-or-listener }
     } catch { $Facts['rdp-local'] = New-ArcBoxDeliveryObservation not_verified rdp-local-readback-unavailable }
 
@@ -114,7 +119,7 @@ function Get-ArcBoxDeliveryLinuxState($Sessions, $Addresses) {
     New-ArcBoxDeliveryObservation passed distinct-leases-and-ssh
 }
 
-function Test-ArcBoxDeliveryProxy($Session, [string]$Address) {
+function Test-ArcBoxDeliveryProxy($Session, [string]$Address, [switch]$ColdRecovery) {
     $ip = $null
     if (!$Session -or ![Net.IPAddress]::TryParse($Address,[ref]$ip) -or
         $ip.AddressFamily -ne 'InterNetwork' -or $ip.ToString() -cne $Address) {
@@ -129,7 +134,10 @@ function Test-ArcBoxDeliveryProxy($Session, [string]$Address) {
             }
         }
     }
-    if ($state -ceq 'inactive') { return New-ArcBoxDeliveryObservation failed proxy-service-inactive }
+    if ($state -ceq 'inactive') {
+        if ($ColdRecovery) { return New-ArcBoxDeliveryObservation not_verified proxy-service-unverified }
+        return New-ArcBoxDeliveryObservation failed proxy-service-inactive
+    }
     if ($state -ceq 'failed') { return New-ArcBoxDeliveryObservation failed proxy-service-failed }
     if ($state -cne 'active') { return New-ArcBoxDeliveryObservation not_verified proxy-service-unverified }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
@@ -142,6 +150,9 @@ function Test-ArcBoxDeliveryProxy($Session, [string]$Address) {
     $deny = & $curl @argsList 'https://example.invalid/' 2>$null
     if ($allowExit -eq 0 -and $allow -ceq '200' -and $deny -ceq '403') {
         return New-ArcBoxDeliveryObservation passed proxy-allow-and-deny
+    }
+    if ($ColdRecovery -and $allow -cne '403' -and $deny -cne '200') {
+        return New-ArcBoxDeliveryObservation not_verified proxy-connect-readback-unavailable
     }
     New-ArcBoxDeliveryObservation failed proxy-connect-policy-failed
 }
@@ -184,10 +195,14 @@ function Start-ArcBoxDeliverySquid($Session) {
     } 25
 }
 
-function Get-ArcBoxDeliverySql($Credential, [string]$Edition) {
+function Get-ArcBoxDeliverySql($Credential, [string]$Edition, [switch]$ColdRecovery, [int]$Timeout = 16) {
     Invoke-ArcBoxDeliveryGuestReadback {
-        Invoke-Command -VMName 'ArcBox-SQL' -Credential $Credential -AsJob -ErrorAction Stop -ArgumentList $Edition -ScriptBlock {
-            param($ExpectedEdition)
+        Invoke-Command -VMName 'ArcBox-SQL' -Credential $Credential -AsJob -ErrorAction Stop `
+            -ArgumentList $Edition,$ColdRecovery.IsPresent -ScriptBlock {
+            param($ExpectedEdition, [bool]$CheckService)
+            if ($CheckService -and (Get-Service -Name MSSQLSERVER -ErrorAction Stop).Status -ne 'Running') {
+                return @{state='sql-service-not-ready'}
+            }
             $hasSsms = $false
             foreach ($root in @($env:ProgramFiles,${env:ProgramFiles(x86)}) | Where-Object { $_ } | Sort-Object -Unique) {
                 foreach ($version in 18,19,20,21,22) {
@@ -219,6 +234,34 @@ function Get-ArcBoxDeliverySql($Credential, [string]$Edition) {
             } finally { $connection.Dispose() }
             @{state=$state; ssms=$hasSsms}
         }
+    } $Timeout
+}
+
+function Get-ArcBoxDeliverySqlFacts($Credential, [string]$Edition, [hashtable]$Facts, [switch]$ColdRecovery,
+    [ValidateRange(1,180)][int]$ReadySeconds = 45) {
+    if ($ColdRecovery) {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $remaining = [Math]::Max(0, $ReadySeconds - $clock.Elapsed.TotalSeconds)
+            $sql = Get-ArcBoxDeliverySql $Credential $Edition -ColdRecovery -Timeout ([Math]::Min(16,[Math]::Ceiling($remaining)))
+            if ($sql.state -cin 'sql-query-and-edition-verified','sql-sample-or-edition-unexpected' -and $sql.ssms -is [bool]) { break }
+            if ($clock.Elapsed.TotalSeconds -ge $ReadySeconds) { break }
+            Start-Sleep -Milliseconds ([int][Math]::Max(0,[Math]::Min(3000,($ReadySeconds - $clock.Elapsed.TotalSeconds) * 1000)))
+        } while ($clock.Elapsed.TotalSeconds -lt $ReadySeconds)
+        if ($sql.state -cnotin 'sql-query-and-edition-verified','sql-sample-or-edition-unexpected') {
+            $code = if ($sql.state -ceq 'sql-service-not-ready') {'sql-service-not-ready'} else {'sql-guest-readback-unavailable'}
+            $Facts['sql-engine'] = New-ArcBoxDeliveryObservation not_verified $code
+            $Facts['sql-client'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
+            return
+        }
+    } else { $sql = Get-ArcBoxDeliverySql $Credential $Edition }
+    if ($sql.state -cin 'sql-query-and-edition-verified','sql-sample-or-edition-unexpected','sql-query-failed' -and $sql.ssms -is [bool]) {
+        $Facts['sql-engine'] = New-ArcBoxDeliveryObservation $(if ($sql.state -ceq 'sql-query-and-edition-verified') {'passed'} else {'failed'}) $sql.state
+        $Facts['sql-client'] = if ($sql.ssms) { New-ArcBoxDeliveryObservation passed ssms-installed }
+            else { New-ArcBoxDeliveryObservation failed ssms-not-found-in-image }
+    } else {
+        $Facts['sql-engine'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
+        $Facts['sql-client'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
     }
 }
 
@@ -256,13 +299,220 @@ function Get-ArcBoxDeliveryOnboardingState($Sessions, $Credential) {
     New-ArcBoxDeliveryObservation passed onboarding-targets-unregistered
 }
 
-function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, [string]$Provisioning) {
+function Get-ArcBoxDeliveryGuestInventory {
+    Get-VM -Name @('ArcBox-Win2K25','ArcBox-Win2K22','ArcBox-SQL','ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy') -ErrorAction Stop
+}
+
+function Stop-ArcBoxDeliveryPending([string]$Reason) {
+    $message = "Delivery remains unverified: $Reason"
+    Write-ArcBoxJournal post-reboot WARNING $message -Operation 'Lab delivery report' -Durable
+    $pending = [InvalidOperationException]::new($message)
+    $pending.Data['ArcBoxRecoveryPending'] = $true
+    throw $pending
+}
+
+function Wait-ArcBoxDeliveryGuests($Technical, [ValidateRange(0,180)][int]$ReadySeconds = 180) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $vms = @()
+        $last = 'vmms is not ready'
+        try {
+            if ((Get-Service -Name vmms -ErrorAction Stop).Status -eq 'Running') {
+                $last = 'the six bound guests are not all Running'
+                $vms = @(Get-ArcBoxDeliveryGuestInventory)
+            }
+        } catch {
+            $vms = @()
+            $last = 'Hyper-V service or guest readback is unavailable'
+        }
+        if (@($vms | Where-Object { [string]$_.Id -cne $Technical.guests[$_.Name] }).Count) {
+            throw 'The current guest inventory does not match the completed provisioning.'
+        }
+        if ($vms.Count -eq 6 -and @($vms.Name | Sort-Object -Unique).Count -eq 6 -and
+            !@($vms | Where-Object { $_.State -ne 'Running' }).Count) { return }
+        if ($clock.Elapsed.TotalSeconds -lt $ReadySeconds) {
+            Start-Sleep -Milliseconds ([int][Math]::Max(0,[Math]::Min(3000,($ReadySeconds - $clock.Elapsed.TotalSeconds) * 1000)))
+        }
+    } while ($clock.Elapsed.TotalSeconds -lt $ReadySeconds)
+    Stop-ArcBoxDeliveryPending "$last before the cold recovery deadline."
+}
+
+function Read-ArcBoxTechnicalCompletion([string]$Path, $Binding) {
+    $record = Read-ArcBoxPrivateRecord $Path
+    if (!$record) { return }
+    foreach ($key in 'runId','attemptId','release') {
+        if ($record[$key] -cne $Binding[$key]) { throw 'Technical completion belongs to another attempt.' }
+    }
+    if ($record.workerInstance -cnotmatch '\A[a-f0-9]{32}\z' -or
+        !$record.bootUtc -or !$record.serverStartedUtc -or !$record.completedUtc -or
+        [datetimeoffset]$record.bootUtc -gt [datetimeoffset]$Binding.bootUtc -or
+        [datetimeoffset]$record.serverStartedUtc -lt [datetimeoffset]$record.bootUtc -or
+        [datetimeoffset]$record.completedUtc -lt [datetimeoffset]$record.serverStartedUtc -or
+        [datetimeoffset]$record.completedUtc -gt [datetimeoffset]::UtcNow -or
+        $record.guests -isnot [System.Collections.IDictionary] -or $record.guests.Count -ne 6 -or
+        @($record.guests.Values | Sort-Object -Unique).Count -ne 6 -or
+        @($record.guests.Values | Where-Object { $_ -cnotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' }).Count) {
+        throw 'Technical completion is missing its boot, worker or guest identity.'
+    }
+    $record
+}
+
+function Get-ArcBoxDeliveryRecoveryFacts([string]$Work, $Technical, [pscredential]$Credential, $Pins,
+    [scriptblock]$ObserveWorkbook, [hashtable]$Facts) {
+    Wait-ArcBoxDeliveryGuests $Technical
+    $Facts['guest-vms'] = New-ArcBoxDeliveryObservation passed six-guests-running
+    & $ObserveWorkbook
+    $Facts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
+    Get-ArcBoxDeliveryClientFacts $Facts -ColdRecovery
+    $sessions = @{}
+    $addresses = @{}
+    try {
+        $key = Join-Path 'C:\ProgramData' ('ArcBoxLinux-' + (Split-Path -Leaf $Work) + '\id_ed25519')
+        $keyFile = Get-Item -LiteralPath $key -Force -ErrorAction Stop
+        if ($keyFile -isnot [IO.FileInfo] -or $keyFile.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $keyFile.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'The previously staged Linux worker identity cannot be read safely.'
+        }
+        foreach ($name in 'ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy') {
+            $addresses[$name] = Get-ArcBoxLinuxAddress -Name $name -TimeoutSeconds 10
+            $options = New-ArcBoxLinuxSshOptions -Name $name -Address $addresses[$name] -PrivateKey $key -RequireKnownHost
+            $sessions[$name] = New-PSSession -HostName $addresses[$name] -UserName jumpstart -KeyFilePath $key `
+                -Options $options -ConnectingTimeout 10000 -ErrorAction Stop
+        }
+        $Facts['linux-access'] = Get-ArcBoxDeliveryLinuxState $sessions $addresses
+        $Facts.proxy = Test-ArcBoxDeliveryProxy $sessions['ArcBox-Proxy'] $addresses['ArcBox-Proxy'] -ColdRecovery
+        $Facts['onboarding-boundary'] = Get-ArcBoxDeliveryOnboardingState $sessions $Credential
+    } finally {
+        if ($sessions.Count) { Remove-PSSession -Session @($sessions.Values) }
+    }
+    Disable-AzContextAutosave -Scope Process -ErrorAction Stop | Out-Null
+    Connect-AzAccount -Identity -Tenant $env:spnTenantId -Subscription $env:subscriptionId -ErrorAction Stop | Out-Null
+    $connected = @(foreach ($name in 'arcbox-win2k25','arcbox-ubuntu-01') {
+        $id = "/subscriptions/$env:subscriptionId/resourceGroups/$env:resourceGroup/providers/Microsoft.HybridCompute/machines/$name"
+        $item = Get-ArcBoxGuestArcResource $id ([datetimeoffset]$Technical.serverStartedUtc)
+        if ($item.properties.status -ceq 'Connected') { $id }
+    })
+    $Facts['arc-connected'] = if ($connected.Count -eq 2) { New-ArcBoxDeliveryObservation passed two-arc-connections-observed }
+        else { New-ArcBoxDeliveryObservation not_verified expected-arc-connections-missing }
+    $edition = if ($env:sqlServerEdition -in 'Standard','Enterprise') { $env:sqlServerEdition } else { 'Developer' }
+    Get-ArcBoxDeliverySqlFacts $Credential $edition $Facts -ColdRecovery
+    $helperMatches = Invoke-ArcBoxDeliveryGuestReadback {
+        Invoke-Command -VMName 'ArcBox-SQL' -Credential $Credential -AsJob -ErrorAction Stop -ScriptBlock {
+            param($HelperHash,$ModuleHash)
+            (Get-FileHash -LiteralPath 'C:\ArcBox\testDefenderForSQL.ps1' -ErrorAction Stop).Hash -ieq $HelperHash -and
+                (Get-FileHash -LiteralPath 'C:\ArcBox\SqlAdvancedThreatProtectionShell.psm1' -ErrorAction Stop).Hash -ieq $ModuleHash
+        } -ArgumentList $Pins['testDefenderForSQL.ps1'].Sha256,$Pins['SqlAdvancedThreatProtectionShell.psm1'].Sha256
+    }
+    $Facts['sql-helpers'] = if ($helperMatches -eq $true -and
+        (Test-Path -LiteralPath 'C:\ArcBox\InstallArcSQLExtensionAtScale.ps1' -PathType Leaf -ErrorAction Stop)) {
+        New-ArcBoxDeliveryObservation passed sql-helper-staged-and-copy-verified
+    } elseif ($helperMatches -is [bool]) { New-ArcBoxDeliveryObservation failed sql-helper-readback-mismatch }
+    else { New-ArcBoxDeliveryObservation not_verified sql-helper-readback-unavailable }
+}
+
+function Read-ArcBoxTerminalLabDelivery([string]$Work, $Binding) {
+    $report = Read-ArcBoxPrivateRecord (Join-Path $Work 'lab-delivery.json') 32768
+    if (!$report) { return }
+    foreach ($key in 'runId','attemptId','release') {
+        if ($report[$key] -cne $Binding[$key]) { throw 'The terminal lab delivery record belongs to another attempt.' }
+    }
+    $catalog = @(Get-ArcBoxDeliveryCatalog)
+    if ($report.schemaVersion -ne 1 -or $report.kind -cne 'arcbox-lab-delivery' -or $report.profile -cne 'itpro-factory-v1' -or
+        $report.studentExperience -cne 'not_tested' -or $report.workerInstance -cnotmatch '\A[a-f0-9]{32}\z' -or
+        !$report.bootUtc -or !$report.completedUtc -or [datetimeoffset]$report.bootUtc -gt [datetimeoffset]$Binding.bootUtc -or
+        [datetimeoffset]$report.completedUtc -lt [datetimeoffset]$report.bootUtc -or
+        [datetimeoffset]$report.completedUtc -gt [datetimeoffset]::UtcNow -or $report.checks.Count -ne $catalog.Count -or
+        $report.provisioning -cnotin 'succeeded','failed') { throw 'Invalid terminal lab delivery record.' }
+    $blockers = @(foreach ($spec in $catalog | Where-Object impact -CEQ required) {
+        $rows = @($report.checks | Where-Object id -CEQ $spec.id)
+        if ($rows.Count -ne 1 -or $rows[0].impact -cne 'required' -or
+            $rows[0].status -cnotin 'passed','failed','not_verified','not_tested') { throw 'Missing required terminal check.' }
+        if ($rows[0].status -cne 'passed') { $spec.id }
+    })
+    $expected = if ($blockers.Count) { 'blocked' } else { 'delivered' }
+    if ($report.verdict -cne $expected -or ($report.blockingChecks -join ',') -cne ($blockers -join ',') -or
+        ($report.provisioning -ceq 'succeeded') -ne ('provisioning' -cnotin $blockers)) {
+        throw 'Inconsistent terminal lab delivery record.'
+    }
+    $report
+}
+
+function Complete-ArcBoxAvailableDelivery([string]$Work, $Binding, [hashtable]$Facts, [switch]$Recovered) {
+    $previous = Read-ArcBoxTerminalLabDelivery $Work $Binding
+    if ($previous) { return $previous }
+    if ([datetimeoffset](Get-ArcBoxBootTime) -ne [datetimeoffset]$Binding.bootUtc) {
+        throw 'Delivery observations do not belong to the running boot.'
+    }
+    $currentFacts = $Facts.Clone()
+    $missing = @()
+    $confirmedFailure = $false
+    foreach ($check in Get-ArcBoxDeliveryCatalog | Where-Object { $_.impact -ceq 'required' -and $_.id -cne 'provisioning' }) {
+        $fact = $currentFacts[$check.id]
+        $observed = [datetimeoffset]::MinValue
+        if (!$fact -or $fact.status -cnotin 'passed','failed','not_verified','not_tested' -or
+            ![datetimeoffset]::TryParse([string]$fact.observedUtc,[ref]$observed) -or
+            $observed -lt [datetimeoffset]$Binding.bootUtc -or $observed -gt [datetimeoffset]::UtcNow) {
+            $currentFacts.Remove($check.id)
+            $missing += $check.id
+        } elseif ($fact.status -ceq 'failed') { $confirmedFailure = $true }
+        elseif ($fact.status -cne 'passed') { $missing += $check.id }
+    }
+    if ($Recovered -and $missing.Count -and !$confirmedFailure) {
+        Stop-ArcBoxDeliveryPending "no definitive current-boot observation for $($missing -join ', ')."
+    }
+    Complete-ArcBoxLabDelivery $Work $Binding $currentFacts 'succeeded' -Recovered:$Recovered
+    Read-ArcBoxTerminalLabDelivery $Work $Binding
+}
+
+function Write-ArcBoxStudentCompletion([string]$Work, $Technical, $Report, [string]$Directory = 'C:\ArcBox\Student07') {
+    if (!$Report -or $Report.provisioning -cne 'succeeded' -or $Report.verdict -cne 'delivered') { return }
+    $target = Join-Path $Directory 'worker-finished.json'
+    if (Test-Path -LiteralPath $target) { return }
+    try {
+        foreach ($key in 'runId','attemptId','release') {
+            if ($Report[$key] -cne $Technical[$key]) { throw 'Student07 report belongs to another attempt.' }
+        }
+        $currentBoot = [datetimeoffset](Get-ArcBoxBootTime)
+        if (!$Report.bootUtc -or !$Report.completedUtc -or [datetimeoffset]$Report.bootUtc -ne $currentBoot -or
+            [datetimeoffset]$Report.completedUtc -lt $currentBoot -or [datetimeoffset]$Report.completedUtc -gt [datetimeoffset]::UtcNow) {
+            Write-ArcBoxJournal post-reboot INFO 'Student 07 projection requires a delivery observation on the running boot.' -DetailedOnly
+            return
+        }
+        $instance = Read-ArcBoxPrivateRecord (Join-Path $Directory 'instance.json')
+        if (!$instance) { return }
+        if ($instance.release -cne $Technical.release -or $instance.labInstanceId -cnotmatch '\A[a-f0-9]{32}\z') {
+            throw 'Foreign Student07 instance.'
+        }
+        $marker = @{labInstanceId=$instance.labInstanceId;release=$Technical.release;
+            bootUtc=$Report.bootUtc;completedUtc=$Report.completedUtc}
+        try {
+            $source = Read-ArcBoxPrivateRecord (Join-Path $Work 'student07-baseline.json') 1024
+            if ($source) {
+                if ($source.run -cne $Technical.runId -or $source.attempt -cne $Technical.attemptId -or
+                    $source.release -cne $Technical.release -or !$source.observedUtc -or
+                    [datetimeoffset]$source.observedUtc -lt $currentBoot -or
+                    [datetimeoffset]$source.observedUtc -gt [datetimeoffset]$Report.completedUtc -or
+                    $source.proxyActive -isnot [bool] -or $source.arcConnected -isnot [array] -or
+                    @($source.arcConnected | Where-Object { $_ -cnotin 'arcbox-win2k25','arcbox-ubuntu-01' }).Count) {
+                    throw 'Student07 baseline is foreign or outside the technical completion window.'
+                }
+                $marker.baseline = @{observedUtc=$source.observedUtc;proxyActive=$source.proxyActive;
+                    arcConnected=@($source.arcConnected | Sort-Object -Unique)}
+            }
+        } catch { Write-ArcBoxJournal post-reboot WARNING 'Student 07 baseline could not be linked to this worker.' -Durable }
+        Write-ArcBoxPrivateRecord $target $marker
+    } catch {
+        Write-ArcBoxJournal post-reboot WARNING 'Student 07 checkpoint unavailable; no learner check is inferred.'
+    }
+}
+
+function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, [string]$Provisioning, [switch]$Recovered) {
     $path = Join-Path $Work 'lab-delivery.json'
     if (Test-Path -LiteralPath $path) { throw 'A final lab delivery report already exists for this attempt.' }
-    $report = New-ArcBoxDeliveryReport $Binding $Facts $Provisioning
+    $report = New-ArcBoxDeliveryReport $Binding $Facts $Provisioning -Recovered:$Recovered
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($report | ConvertTo-Json -Depth 9 -Compress))
     if ($bytes.Length -gt 32768) { throw 'Lab delivery report exceeds the transport limit.' }
-    Write-ArcBoxDevLiveBytes $path $bytes
+    Write-ArcBoxDevLiveBytes $path $bytes -RequireNew
     $hash = Get-ArcBoxDevLiveHash $bytes
     $live = $script:ArcBoxDevLive
     $transport = 'not-configured'

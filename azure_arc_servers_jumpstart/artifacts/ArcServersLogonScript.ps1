@@ -610,15 +610,21 @@ function Complete-ArcBoxGuestArcJob {
 
 function Start-ArcBoxUbuntuMaintenance {
     param([string]$Name,$Session)
+    $queueInitial = $Name -ceq 'ArcBox-Ubuntu-02'
     $operation = Start-ArcBoxOperation packages 'Configure Ubuntu maintenance' $Name -DetailedOnly
     try {
-        $job = Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ScriptBlock {
-            $PSNativeCommandUseErrorActionPreference = $true
+        $job = Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ArgumentList $queueInitial -ScriptBlock {
+            param([bool]$Queue)
+            $PSNativeCommandUseErrorActionPreference = $false
             & sudo -n /usr/bin/python3 -I -B /var/lib/arcbox-provisioning/arcbox_apt.py `
                 configure-maintenance /var/lib/arcbox-provisioning
-            & sudo -n /usr/bin/systemctl start arcbox-maintenance.service
+            if ($LASTEXITCODE -ne 0) { throw "Ubuntu maintenance configuration failed (exit $LASTEXITCODE)." }
+            if ($Queue) {
+                & sudo -n /usr/bin/systemctl --no-block start arcbox-maintenance.service
+                if ($LASTEXITCODE -ne 0) { throw "Ubuntu maintenance request failed (exit $LASTEXITCODE)." }
+            }
         }
-        $pendingGuests[$Name] = @{Phase='maintenance'; Job=$job; Operation=$operation}
+        $pendingGuests[$Name] = @{Phase='maintenance'; Job=$job; Operation=$operation; QueueInitial=$queueInitial}
     } catch {
         Complete-ArcBoxOperation packages $operation -Failure $_ -ContinueOnFailure
     }
@@ -707,12 +713,8 @@ function Receive-ArcBoxGuestBranches {
 }
 
 Start-ArcBoxGuestArcJob $Win2k25vmName
-# Keep one host journal writer while the independent remote jobs run.
-$workbookFailure = $null
-$previousAzConfig = $env:AZURE_CONFIG_DIR
-try { & $PrepareWorkbook }
-catch { $workbookFailure = $_ }
-finally { $env:AZURE_CONFIG_DIR = $previousAzConfig }
+# The independent workbook intent handles its own errors and restores its CLI context.
+& $PrepareWorkbook
 
 Receive-ArcBoxGuestBranches $pendingGuests {
     param($Name,$Branch)
@@ -755,6 +757,13 @@ Receive-ArcBoxGuestBranches $pendingGuests {
                 break
             }
             Complete-ArcBoxOperation packages $Branch.Operation -DetailedOnly
+            if ($Branch.QueueInitial) {
+                Write-ArcBoxJournal packages INFO "${Name}: Ubuntu maintenance queued. Check the guest service and status file for completion." `
+                    -Operation 'Queue Ubuntu maintenance' -Detail @{target=$Name; outcome='requested'} -DetailedOnly
+            } else {
+                Write-ArcBoxJournal packages INFO "${Name}: timer configured; a scheduled catch-up can run independently. No explicit service start." `
+                    -Operation 'Configure Ubuntu maintenance' -Detail @{target=$Name; outcome='configured'} -DetailedOnly
+            }
         }
         default { throw 'Unexpected guest job phase.' }
     }
@@ -825,10 +834,6 @@ if ($arcFeatures.Failures.Count) {
 
 if ($null -ne $DeliveryFacts) {
     try {
-        if ($workbookFailure) { $DeliveryFacts.workspace = New-ArcBoxDeliveryObservation failed workspace-or-workbook-failed }
-        elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'workbook.ok') -PathType Leaf) {
-            $DeliveryFacts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
-        }
         $expectedGuests = $Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName
         $DeliveryFacts['guest-vms'] = if ($expectedGuests.Count -ne $guestStates.Count) {
             New-ArcBoxDeliveryObservation not_verified guest-inventory-incomplete
@@ -844,15 +849,7 @@ if ($null -ne $DeliveryFacts) {
             New-ArcBoxDeliveryObservation passed sql-helper-staged-and-copy-verified
         } else { New-ArcBoxDeliveryObservation failed sql-offline-helper-missing }
         $edition = if ($env:sqlServerEdition -in 'Standard','Enterprise') { $env:sqlServerEdition } else { 'Developer' }
-        $sql = Get-ArcBoxDeliverySql $WindowsCredential $edition
-        if ($sql.state -cin 'sql-query-and-edition-verified','sql-sample-or-edition-unexpected','sql-query-failed' -and $sql.ssms -is [bool]) {
-            $DeliveryFacts['sql-engine'] = New-ArcBoxDeliveryObservation $(if ($sql.state -ceq 'sql-query-and-edition-verified') {'passed'} else {'failed'}) $sql.state
-            $DeliveryFacts['sql-client'] = if ($sql.ssms) { New-ArcBoxDeliveryObservation passed ssms-installed }
-                else { New-ArcBoxDeliveryObservation failed ssms-not-found-in-image }
-        } else {
-            $DeliveryFacts['sql-engine'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
-            $DeliveryFacts['sql-client'] = New-ArcBoxDeliveryObservation not_verified sql-guest-readback-unavailable
-        }
+        Get-ArcBoxDeliverySqlFacts $WindowsCredential $edition $DeliveryFacts
         $proxyProbe = { Test-ArcBoxDeliveryProxy $guestSessions[$ProxyvmName] $addresses[$ProxyvmName] }
         try {
             if ($proxyActiveFor07) {
@@ -872,7 +869,6 @@ if ($packageFailures.Count) {
     throw $packageFailures[(@($packageFailures.Keys | Sort-Object)[0])]
 }
 if ($featureFailure) { throw $featureFailure }
-if ($workbookFailure) { throw $workbookFailure }
 
 if (Test-Path -LiteralPath (Join-Path $Env:ArcBoxDir 'Student07\instance.json') -PathType Leaf) {
     $pendingBaseline = Join-Path $PSScriptRoot ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
