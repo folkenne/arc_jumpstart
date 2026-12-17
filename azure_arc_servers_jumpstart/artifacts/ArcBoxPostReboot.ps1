@@ -87,12 +87,13 @@ try {
     $attempt = [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')
     $privateScript = Get-ArcBoxPrivateScriptPath -Attempt $attempt
     $work = Split-Path -Parent $privateScript
-    $pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+    $pwsh = Get-ArcBoxMachinePowerShellPath
     $entryPhase = 'verify-worker-runtime'
-    if ($PSScriptRoot -ine $work -or [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18' -or
-        $PSVersionTable.PSVersion.ToString() -cne '7.6.10') {
-        Stop-ArcBoxHostStep task-dispatch 'Expected the reviewed startup worker as SYSTEM under PowerShell 7.6.10.'
+    if ($PSScriptRoot -ine $work -or [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
+        Stop-ArcBoxHostStep task-dispatch 'Expected the reviewed startup worker in its private directory as SYSTEM.'
     }
+    Assert-ArcBoxCurrentPowerShell -Reason task-dispatch
+    Assert-ArcBoxPowerShellPublisher $pwsh
     $entryPhase = 'acquire-startup-lock'
     # The file handle is a process-wide gate, not a phase-completion marker. It is released on interruption.
     try { $lock = [IO.File]::Open((Join-Path $work 'startup.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }

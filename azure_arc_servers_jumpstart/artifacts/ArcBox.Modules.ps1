@@ -99,6 +99,9 @@ function Get-ArcBoxProvisioningPins {
 
 function Receive-ArcBoxGalleryPackage {
     param($Pin,[string]$Path,[string]$Pwsh)
+    if ($Pwsh -ine (Get-ArcBoxMachinePowerShellPath)) { throw 'Unexpected package download engine path.' }
+    $helper = (Get-Command Assert-ArcBoxCurrentPowerShell -CommandType Function -ErrorAction Stop).ScriptBlock.File
+    if (!$helper) { throw 'Reviewed PowerShell runtime helper is not staged.' }
     $scratch = "$Path.download"
     if (Test-Path -LiteralPath $scratch) { throw 'Package download scratch already exists.' }
     [void][IO.Directory]::CreateDirectory($scratch)
@@ -108,7 +111,8 @@ function Receive-ArcBoxGalleryPackage {
             $ErrorActionPreference = 'Stop'
             $phase = 'GalleryManager'
             try {
-                if ($PSVersionTable.PSVersion.ToString() -cne '7.6.10') { throw 'Unexpected package download engine.' }
+                . $env:ARCBOX_GALLERY_HOST_HELPER
+                Assert-ArcBoxCurrentPowerShell
                 $manager = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.PSResourceGet\Microsoft.PowerShell.PSResourceGet.psd1'
                 Import-Module -Name $manager -ErrorAction Stop
                 $phase = 'GalleryRepository'
@@ -138,6 +142,7 @@ function Receive-ArcBoxGalleryPackage {
         $info.CreateNoWindow = $true
         $info.RedirectStandardOutput = $info.RedirectStandardError = $true
         $info.EnvironmentVariables['PSModulePath'] = Join-Path (Split-Path -Parent $Pwsh) 'Modules'
+        $info.EnvironmentVariables['ARCBOX_GALLERY_HOST_HELPER'] = $helper
         $info.EnvironmentVariables['ARCBOX_PACKAGE_NAME'] = $Pin.name
         $info.EnvironmentVariables['ARCBOX_PACKAGE_VERSION'] = $Pin.version
         $info.EnvironmentVariables['ARCBOX_PACKAGE_SCRATCH'] = $scratch
@@ -368,6 +373,7 @@ function Import-ArcBoxProvisioningModule {
 
 function Test-ArcBoxInstalledImports {
     param([string]$Pwsh,[string]$ModuleRoot,[string]$LockPath)
+    if ($Pwsh -ine (Get-ArcBoxMachinePowerShellPath)) { throw 'Unexpected module smoke-test engine path.' }
     $j = $script:ArcBoxJournal
     $helper = (Get-Command Start-ArcBoxOperation -CommandType Function -ErrorAction Stop).ScriptBlock.File
     $modules = (Get-Command Read-ArcBoxModuleLock -CommandType Function -ErrorAction Stop).ScriptBlock.File
@@ -375,9 +381,9 @@ function Test-ArcBoxInstalledImports {
         $probe = {
             $ErrorActionPreference = 'Stop'
             try {
-                if ($PSVersionTable.PSVersion.ToString() -cne '7.6.10') { throw 'Unexpected smoke-test engine' }
-                $root = [IO.Path]::GetFullPath($env:ARCBOX_SMOKE_MODULES).TrimEnd('\')
                 . $env:ARCBOX_SMOKE_HELPER
+                Assert-ArcBoxCurrentPowerShell
+                $root = [IO.Path]::GetFullPath($env:ARCBOX_SMOKE_MODULES).TrimEnd('\')
                 . $env:ARCBOX_SMOKE_MODULE_HELPER
                 Set-ArcBoxProvisioningModulePath $root
                 $j = $env:ARCBOX_SMOKE_JOURNAL | ConvertFrom-Json -DateKind String
@@ -551,5 +557,5 @@ function Install-ArcBoxLockedModules {
     }
     Invoke-ArcBoxOperation modules 'Verify required installed module imports' 'Provisioning module closure' {
         Test-ArcBoxInstalledImports $Pwsh $dest $LockPath
-    } -Version '7.6.10' -Repository 'Verified machine modules'
+    } -Repository 'Verified machine modules'
 }

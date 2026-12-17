@@ -139,7 +139,7 @@ $script:ArcBoxHostReasons = @{
     'ps-signature' = 'Check the MSI publisher and the client certificate trust chain.'
     'ps-install' = 'Inspect the local MSI error and Windows Installer events.'
     'ps-restart' = 'An unexpected MSI reboot occurred. Check the client boot state.'
-    'ps-probe' = 'Check that the absolute pwsh path starts version 7.6.10.'
+    'ps-probe' = 'Check that the machine-wide pwsh path starts a reviewed x64 PowerShell version.'
     'artifact-download' = 'Verify the approved artifact commits and client HTTPS reachability.'
     'artifact-pin' = 'Check the successor artifact source, output filename and bootstrap inputs.'
     'private-config' = 'Check the protected local provisioning directory and attempt ID.'
@@ -2051,11 +2051,55 @@ function Initialize-ArcBoxDataDrive {
     }
 }
 
-function Test-ArcBoxPowerShell {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    $version = & $Path -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>$null
-    $LASTEXITCODE -eq 0 -and "$version" -ceq '7.6.10'
+function Get-ArcBoxPowerShellRelease {
+    @{
+        approvedVersions = @('7.6.10','7.6.11')
+        installVersion = '7.6.11'
+        installerSha256 = '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87'
+    }
+}
+
+function Get-ArcBoxMachinePowerShellPath {
+    Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+}
+
+function Test-ArcBoxPowerShellRuntime([string]$Version, [string]$Architecture, [string]$Executable) {
+    $Version -cin (Get-ArcBoxPowerShellRelease).approvedVersions -and
+        $Architecture -ceq 'X64' -and $Executable -ieq (Get-ArcBoxMachinePowerShellPath)
+}
+
+function Assert-ArcBoxCurrentPowerShell([string]$Reason = 'ps-probe') {
+    $process = [Diagnostics.Process]::GetCurrentProcess()
+    try {
+        if (!(Test-ArcBoxPowerShellRuntime $PSVersionTable.PSVersion.ToString() `
+                ([string][Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture) $process.MainModule.FileName)) {
+            Stop-ArcBoxHostStep $Reason 'Expected a reviewed x64 PowerShell engine at the machine-wide provisioning path.'
+        }
+    } finally { $process.Dispose() }
+}
+
+function Assert-ArcBoxPowerShellPublisher([string]$Path) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw 'PowerShell package or executable does not have a valid Microsoft publisher signature.'
+    }
+}
+
+function Get-ArcBoxMachinePowerShellVersion([string]$Path) {
+    if ($Path -ine (Get-ArcBoxMachinePowerShellPath)) { throw 'Unexpected machine-wide PowerShell path.' }
+    $exe = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($exe -isnot [IO.FileInfo] -or $exe.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $exe.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $exe.Directory.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'The machine-wide PowerShell path includes an unexpected file or reparse point.'
+    }
+    Assert-ArcBoxPowerShellPublisher $Path
+    $probe = '$PSVersionTable.PSVersion.ToString()+"|"+[string][Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+    $version = Get-ArcBoxToolVersion $Path "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded" `
+        '\A(?<version>[0-9]+\.[0-9]+\.[0-9]+)\|X64\z' -TimeoutMilliseconds 30000
+    if (!(Test-ArcBoxPowerShellRuntime $version 'X64' $exe.FullName)) { throw 'Installed PowerShell failed the reviewed x64 runtime probe.' }
+    $version
 }
 
 function Get-ArcBoxVersionToken {
@@ -2066,7 +2110,7 @@ function Get-ArcBoxVersionToken {
 }
 
 function Get-ArcBoxToolVersion {
-    param([string]$Path, [string]$Arguments, [string]$Pattern)
+    param([string]$Path, [string]$Arguments, [string]$Pattern, [ValidateRange(1000,60000)][int]$TimeoutMilliseconds = 5000)
     $start = [Diagnostics.ProcessStartInfo]::new($Path, $Arguments)
     $start.WorkingDirectory = Split-Path -Parent $Path
     $start.UseShellExecute = $false
@@ -2077,7 +2121,7 @@ function Get-ArcBoxToolVersion {
     try {
         $stdout = $proc.StandardOutput.ReadToEndAsync()
         $stderr = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(5000)) { $proc.Kill(); throw 'Version probe timed out.' }
+        if (-not $proc.WaitForExit($TimeoutMilliseconds)) { $proc.Kill(); throw 'Version probe timed out.' }
         if (-not $stdout.Wait(500) -or -not $stderr.Wait(500) -or $proc.ExitCode -ne 0) { throw 'Version probe did not complete successfully.' }
         foreach ($text in $stdout.Result, $stderr.Result) {
             if ($text.Length -le 512 -and $text.Trim() -cmatch $Pattern) {
@@ -2139,27 +2183,31 @@ function Write-ArcBoxWindowsFeatureState {
 
 function Install-ArcBoxPowerShell {
     param([string]$Executable, [string]$RecoveryMsi)
-    $installed = Test-ArcBoxPowerShell $Executable
-    if (-not $installed -and (Test-Path -LiteralPath $Executable)) {
-        Stop-ArcBoxHostStep ps-existing 'Existing PowerShell is not the expected version; no downgrade attempted.'
-    }
+    $release = Get-ArcBoxPowerShellRelease
+    $version = $release.installVersion
+    if ($Executable -ine (Get-ArcBoxMachinePowerShellPath)) { Stop-ArcBoxHostStep ps-probe 'Unexpected machine-wide PowerShell path.' }
+    $installed = Test-Path -LiteralPath $Executable -ErrorAction Stop
     if ($installed) {
-        Write-ArcBoxJournal powershell INFO 'Existing PowerShell engine version 7.6.10 verified and reused.' -Milestone -Durable
+        try { $observedVersion = Get-ArcBoxMachinePowerShellVersion $Executable }
+        catch {
+            Write-ArcBoxJournal powershell ERROR 'Existing PowerShell failed verification; no replacement was attempted.' -Failure $_ -Durable
+            Stop-ArcBoxHostStep ps-existing 'Existing PowerShell is not a verified provisioning runtime; no downgrade attempted.'
+        }
+        Write-ArcBoxJournal powershell INFO "Existing PowerShell engine version $observedVersion verified and reused." -Milestone -Durable
     }
     $msi = "$RecoveryMsi.$([guid]::NewGuid().ToString('N')).msi"
     $phase = 'ps-download'
     try {
         Invoke-ArcBoxOperation powershell 'Download installer' 'PowerShell MSI' {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.10/PowerShell-7.6.10-win-x64.msi' -OutFile $msi -TimeoutSec 300 -ErrorAction Stop
-        } -Version '7.6.10'
-        # Verify the publisher before execution and the actual binary before task registration.
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.msi" -OutFile $msi -TimeoutSec 300 -ErrorAction Stop
+        } -Version $version
         $phase = 'ps-signature'
         Invoke-ArcBoxOperation powershell 'Verify installer publisher' 'PowerShell MSI' {
-            $signature = Get-AuthenticodeSignature -FilePath $msi -ErrorAction Stop
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
-                throw 'PowerShell MSI does not have a valid Microsoft publisher signature.'
+            if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256 -ErrorAction Stop).Hash -ine $release.installerSha256) {
+                throw 'PowerShell installer does not match the reviewed release digest.'
             }
-        } -Version '7.6.10'
+            Assert-ArcBoxPowerShellPublisher $msi
+        } -Version $version
         if (-not $installed) {
             $phase = 'ps-install'
             Invoke-ArcBoxOperation powershell 'Install MSI' 'PowerShell MSI' {
@@ -2171,16 +2219,16 @@ function Install-ArcBoxPowerShell {
                     if ($result.ExitCode -eq 1641) { $failure.Data['ArcBoxReason'] = 'ps-restart' }
                     throw $failure
                 }
-            } -Version '7.6.10'
+            } -Version $version
             $phase = 'ps-probe'
             Invoke-ArcBoxOperation powershell 'Verify installed engine' 'PowerShell 7' {
-                if (-not (Test-ArcBoxPowerShell $Executable)) { throw 'Installed PowerShell failed the 7.6.10 probe.' }
-            } -Version '7.6.10'
+                if ((Get-ArcBoxMachinePowerShellVersion $Executable) -cne $version) { throw 'Fresh PowerShell installation did not start the pinned MSI version.' }
+            } -Version $version
         }
         $phase = 'ps-download'
         Invoke-ArcBoxOperation powershell 'Retain recovery installer' 'PowerShell MSI' {
             Move-Item -LiteralPath $msi -Destination $RecoveryMsi -Force -ErrorAction Stop
-        } -Version '7.6.10'
+        } -Version $version
     } catch { if (-not $_.Exception.Data['ArcBoxReason']) { $_.Exception.Data['ArcBoxReason'] = $phase }; throw }
     finally {
         if (Test-Path -LiteralPath $msi -PathType Leaf) { Remove-Item -LiteralPath $msi -Force -ErrorAction Continue }

@@ -265,8 +265,9 @@ if ($osSize -gt $osPartition.Size) {
 $stage = 'powershell'
 $fallback = 'ps-probe'
 Write-ArcBoxHostEvent powershell start
-$pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
-Install-ArcBoxPowerShell -Executable $pwsh -RecoveryMsi (Join-Path $Env:ArcBoxDir 'PowerShell-7.6.10-win-x64.msi')
+$pwsh = Get-ArcBoxMachinePowerShellPath
+$recoveryVersion = (Get-ArcBoxPowerShellRelease).installVersion
+Install-ArcBoxPowerShell -Executable $pwsh -RecoveryMsi (Join-Path $Env:ArcBoxDir "PowerShell-$recoveryVersion-win-x64.msi")
 Invoke-ArcBoxOperation powershell 'Install lab profile' 'PowerShell 7 Profile.ps1' {
     Copy-Item -LiteralPath $profileFile -Destination (Join-Path (Split-Path -Parent $pwsh) 'Profile.ps1') -Force
 }
