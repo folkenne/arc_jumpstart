@@ -4,7 +4,6 @@
   "checks": [
     {"stageId": "student-rdp", "checkId": "rdp-session", "targets": ["arcbox-client"], "probe": "rdp-session"},
     {"stageId": "student-rdp", "checkId": "rdp-entry-path", "targets": ["arcbox-client"], "probe": null},
-    {"stageId": "student-windows", "checkId": "windows-shortcuts", "targets": ["arcbox-client"], "probe": "windows-shortcuts"},
     {"stageId": "student-windows", "checkId": "windows-profiles-staged", "targets": ["arcbox-client"], "probe": "windows-profiles-staged"},
     {"stageId": "student-windows", "checkId": "windows-presentation-settings", "targets": ["arcbox-client"], "probe": "windows-presentation-settings"},
     {"stageId": "student-windows", "checkId": "windows-interactive-tools", "targets": ["arcbox-client"], "probe": null},

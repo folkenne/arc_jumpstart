@@ -1631,7 +1631,7 @@ function Get-ArcBoxScriptPins {
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
-            Sha256 = '64b680b6fe04da1cb9b64f727a7d2895a97c1c8592749000bc8d4f6d05f4dcac'
+            Sha256 = 'db0a813d368ab8ffaa23fff27399c45119a241ca71013fda68e73a0135f66ff2'
         }
         'MonitorWorkbookLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/MonitorWorkbookLogonScript.ps1"
@@ -1655,7 +1655,7 @@ function Get-ArcBoxScriptPins {
         }
         'student07-profile.v1.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v1.json"
-            Sha256 = '62befbcd60801d19729d8706430d4e80836021adbe2e546ad652a2f6d802d87b'
+            Sha256 = 'fc22440eb479ea160a8bf1cc4615355bab61ba3f449743a420f829d6d8d3ad7c'
         }
         'Invoke-ArcBoxStudent07Observed.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07Observed.ps1"
@@ -1663,7 +1663,7 @@ function Get-ArcBoxScriptPins {
         }
         'student07-profile.v2.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v2.json"
-            Sha256 = '7486e8e39c90e8ce5f4f50a46513ea6cb6288769f0ac548daa7a787995b565b3'
+            Sha256 = '8525525b086e52179f8ce5ad3072cfe5368a714c63d5a4000c01a840cec85ec3'
         }
         'testDefenderForSQL.ps1' = @{
             Uri = "${upstream}testDefenderForSQL.ps1"

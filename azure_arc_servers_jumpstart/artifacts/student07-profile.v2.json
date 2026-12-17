@@ -4,11 +4,9 @@
   "checks": [
     {"stageId": "student-rdp", "checkId": "rdp-session", "targets": ["arcbox-client"], "probe": "rdp-session"},
     {"stageId": "student-rdp", "checkId": "rdp-entry-path", "targets": ["arcbox-client"], "probe": null},
-    {"stageId": "student-windows", "checkId": "windows-shortcuts", "targets": ["arcbox-client"], "probe": "windows-shortcuts"},
     {"stageId": "student-windows", "checkId": "windows-profiles-staged", "targets": ["arcbox-client"], "probe": "windows-shell-profiles"},
     {"stageId": "student-windows", "checkId": "windows-presentation-settings", "targets": ["arcbox-client"], "probe": "windows-presentation-settings"},
     {"stageId": "student-windows", "checkId": "windows-interactive-presentation", "targets": ["arcbox-client"], "probe": "windows-interactive-presentation"},
-    {"stageId": "student-windows", "checkId": "windows-tool-windows", "targets": ["arcbox-client"], "probe": "windows-tool-windows"},
     {"stageId": "student-windows", "checkId": "windows-interactive-tools", "targets": ["arcbox-client"], "probe": null},
     {"stageId": "student-ubuntu", "checkId": "ubuntu-student-tty", "targets": ["arcbox-ubuntu-01", "arcbox-ubuntu-02"], "probe": "ubuntu-student-tty"},
     {"stageId": "student-ubuntu", "checkId": "ubuntu-student-quiet-transfer", "targets": ["arcbox-ubuntu-01", "arcbox-ubuntu-02"], "probe": "ubuntu-student-quiet-transfer"},

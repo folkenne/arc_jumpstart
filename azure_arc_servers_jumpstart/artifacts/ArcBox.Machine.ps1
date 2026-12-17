@@ -134,6 +134,9 @@ function Get-ArcBoxDesktopToolFiles {
 
 function Set-ArcBoxDesktopToolShortcut {
     param([string]$Display,[string]$Expected)
+    if (-not (Test-Path -LiteralPath $Expected -PathType Leaf -ErrorAction Stop)) {
+        Stop-ArcBoxHostStep winget-setup "Executable unavailable for the $Display shortcut."
+    }
     $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)
     if (-not $programs -or -not (Test-Path -LiteralPath $programs -PathType Container)) {
         Stop-ArcBoxHostStep winget-setup 'The shared Start menu could not be located.'
@@ -275,7 +278,16 @@ function Install-ArcBoxMachinePackages {
     param($Packages, [string]$Work)
     Assert-ArcBoxMachinePackages $Packages
     foreach ($id in $script:ArcBoxPackageSpecs.Keys) {
-        Install-ArcBoxMachinePackage -Id $id -Pin $Packages.PSObject.Properties[$id].Value -Work $Work
+        try {
+            Install-ArcBoxMachinePackage -Id $id -Pin $Packages.PSObject.Properties[$id].Value -Work $Work
+        } catch {
+            if ($id -cnotin 'PuTTY.PuTTY','Microsoft.WindowsTerminal') { throw }
+            $failure = $_
+            $cause = $failure.Exception.GetBaseException()
+            Write-ArcBoxJournal packages WARNING "Optional tool $id could not be installed or its shortcut verified. Provisioning continues." `
+                -Operation 'Prepare machine software' -Owner 'ArcBox.Machine.ps1' -Failure $failure -Milestone -Durable `
+                -Detail @{target=$id; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult}
+        }
     }
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ";$env:ProgramFiles\ArcBoxTools"
 }

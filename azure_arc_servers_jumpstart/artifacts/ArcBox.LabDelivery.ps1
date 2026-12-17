@@ -5,7 +5,7 @@ function Get-ArcBoxDeliveryCatalog {
     foreach ($row in @(
         'provisioning|ArcBox-Client|required|01|Normal SYSTEM provisioning completed|ArcBoxPostReboot and post-reboot.ok|Inspect the first failed worker phase.',
         'rdp-local|ArcBox-Client|required|01|RDP enabled with NLA and its own listener on 3389|Terminal Server configuration, TermService and TCP listener|Inspect local RDP policy and TermService; do not open an NSG.',
-        'client-tools|ArcBox-Client|required|01,02,04,10,11,13|Core PowerShell, Azure CLI, Hyper-V console and SSH/SCP tools installed|Provisioned machine paths|Verify the pinned machine tools and Hyper-V installation.',
+        'client-tools|ArcBox-Client|required|01,02,04,10,11,13|Core PowerShell, VS Code, Azure CLI, Hyper-V console and SSH/SCP tools installed|Provisioned machine paths|Verify the required machine tools and Hyper-V installation.',
         'guest-vms|Hyper-V|required|01,02,03,04,05,06,07,09,10,11,12,13,14,15,16,17|All six intended nested VMs running|Hyper-V inventory used by the desktop Pester suite|Inspect guest power and disk/boot diagnostics.',
         'linux-access|Ubuntu-01,Ubuntu-02,Proxy|required|02,11|Distinct leases and a command over each existing pinned SSH session|Hyper-V leases and provisioning SSH sessions|Inspect the guest switch, lease and SSH host-key proof.',
         'proxy|ArcBox-Proxy|required|02|Squid allows the baseline ARM CONNECT and denies an unlisted test destination|Pinned proxy SSH session and bounded host curl CONNECT checks|Inspect the Squid service and baseline ACL; do not add exercise URLs.',
@@ -84,6 +84,7 @@ function Get-ArcBoxDeliveryClientFacts([hashtable]$Facts, [switch]$ColdRecovery)
         $paths = @(
             (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),
             (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'),
+            (Join-Path $env:ProgramFiles 'Microsoft VS Code\Code.exe'),
             (Join-Path $env:ProgramFiles 'Microsoft SDKs\Azure\CLI2\wbin\az.cmd'),
             (Join-Path $env:SystemRoot 'System32\vmconnect.exe'),
             (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'),
