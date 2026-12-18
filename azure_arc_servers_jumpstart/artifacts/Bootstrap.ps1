@@ -24,22 +24,16 @@ $PSDefaultParameterValues['Invoke-WebRequest:TimeoutSec'] = 120
 $earlyStage = 'reviewed source and access checks'
 $startupRun = $env:ARCBOX_CSE_STARTUP_RUN
 $startupAttempt = $env:ARCBOX_CSE_STARTUP_ATTEMPT
+$resume = $env:ARCBOX_BOOTSTRAP_RESUME -ceq '1'
 $startupRoot = $null
+$lock = $null
 try {
-if ($startupRun -or $startupAttempt) {
-    if ($startupRun -cnotmatch '\A[a-f0-9]{32}\z' -or $startupAttempt -cnotmatch '\A[a-f0-9]{32}\z' -or
-        [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
-        throw 'The startup evidence identity is invalid.'
-    }
-    Remove-Item Env:ARCBOX_CSE_STARTUP_RUN, Env:ARCBOX_CSE_STARTUP_ATTEMPT
-    $startupRoot = Join-Path $env:ProgramFiles 'ArcBoxPrivate'
-    $entry = [IO.File]::Open((Join-Path $startupRoot "bootstrap-entry-$startupAttempt"), 'CreateNew', 'Write', 'None')
-    try {
-        $bytes = [Text.Encoding]::ASCII.GetBytes("$startupRun/$startupAttempt")
-        $entry.Write($bytes, 0, $bytes.Length)
-        $entry.Flush($true)
-    } finally { $entry.Dispose() }
+if ($startupRun -cnotmatch '\A[a-f0-9]{32}\z' -or $startupAttempt -cnotmatch '\A[a-f0-9]{32}\z' -or
+    [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
+    throw 'Bootstrap requires an admitted SYSTEM startup.'
 }
+Remove-Item Env:ARCBOX_CSE_STARTUP_RUN, Env:ARCBOX_CSE_STARTUP_ATTEMPT
+if ($resume) { Remove-Item Env:ARCBOX_BOOTSTRAP_RESUME }
 if ($templateBaseUrl -cnotmatch '\Ahttps://raw\.githubusercontent\.com/folkenne/arc_jumpstart/[a-f0-9]{40}/azure_arc_servers_jumpstart/\z') {
     throw 'Supply the full commit SHA of the reviewed Level Up artifacts.'
 }
@@ -47,22 +41,47 @@ if ($rdpPort -ne '3389') { throw 'Workshop access requires RDP port 3389.' }
 $earlyStage = 'loading the shared helper'
 . (Join-Path $PSScriptRoot 'ArcBox.Host.ps1')
 $earlyStage = 'checking and claiming the attempt'
-if ((Get-ScheduledTask -TaskName 'ArcBox-PostReboot' -ErrorAction SilentlyContinue) -or
-    [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')) {
-    Stop-ArcBoxHostStep checkpoint 'A previous attempt exists. Recover from its checkpoints; do not rerun Bootstrap.'
-}
-$attempt = if ($startupAttempt) { $startupAttempt } else { [guid]::NewGuid().ToString('N') }
+$attempt = $startupAttempt
 $work = Split-Path -Parent (Get-ArcBoxPrivateScriptPath -Attempt $attempt)
-New-ArcBoxPrivateScriptDirectory -Path $work
+$startupRoot = Split-Path -Parent $work
+if ($PSScriptRoot -ine $work) { Stop-ArcBoxHostStep private-config 'Bootstrap is outside the private attempt.' }
+$lock = Enter-ArcBoxWorkerLock $work
+$admission = Read-ArcBoxPrivateRecord (Join-Path $work 'bootstrap-admission.json') 16384
+$clientBoot = Get-ArcBoxBootTime
+if (!$admission -or $admission.runId -cne $startupRun -or $admission.attemptId -cne $attempt -or
+    $admission.release -cne $templateBaseUrl.Split('/')[5] -or !$admission.bootUtc -or
+    (Read-ArcBoxBootstrapReady $work $admission)) {
+    Stop-ArcBoxHostStep checkpoint 'Bootstrap input or prior completion does not match the admission.'
+}
+foreach ($arg in $PSBoundParameters.Keys) {
+    if ($admission.arguments.$arg -cne $PSBoundParameters[$arg]) {
+        Stop-ArcBoxHostStep checkpoint 'Bootstrap arguments differ from the admitted input.'
+    }
+}
+Assert-ArcBoxStartupTask $work
+$resumeClaim = Read-ArcBoxPrivateRecord (Join-Path $work 'bootstrap-resume.json')
+if (($resume -and (!$resumeClaim -or $resumeClaim.runId -cne $startupRun -or $resumeClaim.attemptId -cne $attempt -or
+        $resumeClaim.release -cne $admission.release -or $resumeClaim.bootUtc -cne $clientBoot -or
+        [datetimeoffset]$clientBoot -le [datetimeoffset]$admission.bootUtc)) -or
+    (!$resume -and ($resumeClaim -or $clientBoot -cne $admission.bootUtc))) {
+    Stop-ArcBoxHostStep checkpoint 'Bootstrap resume requires a consumed admission on a later boot.'
+}
+$recordedAttempt = [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')
+if ($recordedAttempt -and (!$resume -or $recordedAttempt -cne $attempt)) {
+    Stop-ArcBoxHostStep checkpoint 'A foreign or already claimed Bootstrap attempt exists.'
+}
 $claim = Join-Path (Split-Path -Parent $work) 'bootstrap.started'
-# Refuse a concurrent CSE invocation even before the attempt's machine environment is set.
-try { $handle = [IO.File]::Open($claim, 'CreateNew', 'Write', 'None') }
-catch [IO.IOException] { Stop-ArcBoxHostStep checkpoint 'The bootstrap attempt was already claimed. Inspect it before recovery.' }
-try {
-    $bytes = [Text.Encoding]::ASCII.GetBytes($attempt)
-    $handle.Write($bytes, 0, $bytes.Length)
-    $handle.Flush($true)
-} finally { $handle.Dispose() }
+foreach ($record in @(@{path=$claim; text=$attempt},@{path=(Join-Path $startupRoot "bootstrap-entry-$attempt"); text="$startupRun/$attempt"})) {
+    if ($resume -and (Test-Path -LiteralPath $record.path -ErrorAction Stop)) {
+        $file = Get-Item -LiteralPath $record.path -Force -ErrorAction Stop
+        if ($file -isnot [IO.FileInfo] -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $file.Length -ne $record.text.Length -or [IO.File]::ReadAllText($file.FullName) -cne $record.text) {
+            Stop-ArcBoxHostStep checkpoint 'An existing Bootstrap receipt does not match the admission.'
+        }
+    } else {
+        Write-ArcBoxDevLiveBytes $record.path ([Text.Encoding]::ASCII.GetBytes($record.text)) -RequireNew
+    }
+}
 [Environment]::SetEnvironmentVariable('ArcBoxAttemptId', $attempt, 'Machine')
 
 $earlyStage = 'preparing protected paths and the transcript'
@@ -110,10 +129,10 @@ Initialize-ArcBoxJournalLayout -Root $Env:ArcBoxLogsDir
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ArcBox.Host.ps1') -Destination $hostHelper -Force
 
 [Environment]::SetEnvironmentVariable('ArcBoxRunId', $null, 'Machine')
-$clientBoot = Get-ArcBoxBootTime
 $transcript = Join-Path $Env:ArcBoxLogsDir 'Bootstrap.log'
 Start-Transcript -Path $transcript -Append | Out-Null
 } catch {
+    if ($lock) { $lock.Dispose() }
     $type = $_.Exception.GetType().Name
     $line = $_.InvocationInfo.ScriptLineNumber
     if ($startupRoot) {
@@ -164,7 +183,7 @@ Invoke-ArcBoxOperation tasks 'Enable task execution evidence' 'TaskScheduler/Ope
     }
 }
 $performanceDir = $null
-if ($options.performance) {
+if ($options.performance -and !$resume) {
     try {
         $performanceDir = Start-ArcBoxHostBaseline -TemplateBaseUrl $templateBaseUrl -Attempt $attempt
         Write-ArcBoxHostEvent performance requested
@@ -173,14 +192,16 @@ if ($options.performance) {
             -Failure $_ -Operation 'Stage and request ArcBox-HostBaseline'
         Write-ArcBoxHostEvent performance failed performance
     }
-} else {
+} elseif (!$options.performance) {
     Write-ArcBoxJournal performance INFO 'Host sampler skipped: performance collection was not requested.'
+} else {
+    Write-ArcBoxJournal performance INFO 'Bootstrap resume leaves the original optional sampler task unchanged.'
 }
 $stage = 'artifacts'
 $privateScript = Get-ArcBoxPrivateScriptPath -Attempt $attempt
 $fallback = 'artifact-download'
-function Save-ArcBoxBootstrapArtifact([string]$RelativePath,[string]$Destination) {
-    Invoke-ArcBoxOperation artifacts 'Download artifact' $RelativePath {
+function Save-ArcBoxBootstrapArtifact([string]$RelativePath,[string]$Destination,[switch]$Optional) {
+    Invoke-ArcBoxOperation artifacts 'Download artifact' $RelativePath -Optional:$Optional {
         Invoke-WebRequest ($templateBaseUrl + "artifacts/$RelativePath") -OutFile $Destination
     }
 }
@@ -330,32 +351,31 @@ Write-Header "Fetching GitHub Artifacts"
 
 # All flavors
 Write-Host "Fetching Artifacts for All Flavors"
-Invoke-ArcBoxOperation artifacts 'Download lab wallpaper' 'arcbox_wallpaper_dark.png' {
-    Invoke-WebRequest 'https://raw.githubusercontent.com/azure/arc_jumpstart_docs/main/img/wallpaper/arcbox_wallpaper_dark.png' -OutFile $Env:ArcBoxDir\wallpaper.png
-}
 $testsDir = Join-Path $Env:ArcBoxDir 'Tests'
-try {
-    Invoke-ArcBoxOperation artifacts 'Prepare the lab desktop assets' 'ArcBox-Client' {
-        $statusDir = Join-Path $Env:ArcBoxDir 'Status'
-        foreach ($directory in $testsDir,$statusDir) {
-            New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
-            Protect-ArcBoxDirectory -Path $directory -LabRead
-        }
-        Set-Content -LiteralPath (Join-Path $statusDir 'DeploymentStatus.txt') -Encoding ASCII -ErrorAction Stop `
-            -Value 'LevelUp desktop tests: not run. This does not indicate that the workshop is ready.'
-        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
-        $wallpaper = [Drawing.Image]::FromFile((Join-Path $Env:ArcBoxDir 'wallpaper.png'))
-        try { $wallpaper.Save((Join-Path $Env:ArcBoxDir 'wallpaper.bmp'), [Drawing.Imaging.ImageFormat]::Bmp) }
-        finally { $wallpaper.Dispose() }
-        Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo.bgi' (Join-Path $testsDir 'arcbox-bginfo.bgi')
-        Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo-levelup.bgi' (Join-Path $testsDir 'arcbox-bginfo-levelup.bgi')
-        Save-ArcBoxBootstrapArtifact 'tests/arcbox-desktop.tests.ps1' (Join-Path $testsDir 'arcbox-desktop.tests.ps1')
-        foreach ($name in 'arcbox-tests-succeeded.txt','arcbox-tests-failed.txt') {
-            Set-Content -LiteralPath (Join-Path $testsDir $name) -Value 'Not run' -Encoding ASCII -ErrorAction Stop
-        }
+$desktopDirectoriesReady = Invoke-ArcBoxOperation artifacts 'Prepare the lab desktop assets' 'ArcBox-Client' -Optional {
+    $statusDir = Join-Path $Env:ArcBoxDir 'Status'
+    foreach ($directory in $testsDir,$statusDir) {
+        New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        Protect-ArcBoxDirectory -Path $directory -LabRead
     }
-} catch {
-    Write-ArcBoxJournal artifacts WARNING 'Desktop assets did not finish preparing. Unattended provisioning continues.' -Failure $_ -Milestone
+    Set-Content -LiteralPath (Join-Path $statusDir 'DeploymentStatus.txt') -Encoding ASCII -ErrorAction Stop `
+        -Value 'No verified factory report projected. Current availability is not established.'
+    foreach ($name in 'arcbox-tests-succeeded.txt','arcbox-tests-failed.txt') {
+        Set-Content -LiteralPath (Join-Path $testsDir $name) -Value 'Not observed' -Encoding ASCII -ErrorAction Stop
+    }
+    $true
+}
+Invoke-ArcBoxOperation artifacts 'Download lab wallpaper' 'arcbox_wallpaper_dark.png' -Optional {
+    Invoke-WebRequest 'https://raw.githubusercontent.com/azure/arc_jumpstart_docs/main/img/wallpaper/arcbox_wallpaper_dark.png' -OutFile $Env:ArcBoxDir\wallpaper.png
+    Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+    $wallpaper = [Drawing.Image]::FromFile((Join-Path $Env:ArcBoxDir 'wallpaper.png'))
+    try { $wallpaper.Save((Join-Path $Env:ArcBoxDir 'wallpaper.bmp'), [Drawing.Imaging.ImageFormat]::Bmp) }
+    finally { $wallpaper.Dispose() }
+}
+if ($desktopDirectoriesReady -eq $true) {
+    foreach ($leaf in 'arcbox-bginfo.bgi','arcbox-bginfo-levelup.bgi','arcbox-desktop.tests.ps1') {
+        Save-ArcBoxBootstrapArtifact "tests/$leaf" (Join-Path $testsDir $leaf) -Optional
+    }
 }
 Receive-ArcBoxPinnedScript $templateBaseUrl 'MonitorWorkbookLogonScript.ps1' (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
 Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbook.parameters.json' (Join-Path $work 'mgmtMonitorWorkbook.parameters.json')
@@ -364,9 +384,6 @@ Save-ArcBoxBootstrapArtifact 'monitoring/arc-osperformance-workbook.json' "$Env:
 Save-ArcBoxBootstrapArtifact 'LogInstructions.txt' "$Env:ArcBoxLogsDir\LogInstructions.txt"
 Save-ArcBoxBootstrapArtifact 'dsc/common.dsc.yml' "$Env:ArcBoxDscDir\common.dsc.yml"
 Save-ArcBoxBootstrapArtifact 'ArcBoxPostReboot.ps1' (Join-Path $work 'ArcBoxPostReboot.ps1')
-Invoke-ArcBoxOperation artifacts 'Stage worker helper' 'ArcBox.Host.ps1' {
-    Copy-Item -LiteralPath $hostHelper -Destination (Join-Path $work 'ArcBox.Host.ps1')
-}
 Save-ArcBoxBootstrapArtifact 'squid.conf' "$Env:ArcBoxDir\squid.conf"
 Save-ArcBoxBootstrapArtifact 'whitelist.txt' "$Env:ArcBoxDir\whitelist.txt"
 Save-ArcBoxBootstrapArtifact 'ct.txt' "$Env:ArcBoxDir\ct.txt"
@@ -409,12 +426,8 @@ if ($serverManagerTask) {
 $stage = 'tasks'
 $fallback = 'task-register'
 Write-ArcBoxHostEvent tasks start
-$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4)
-$startupAction = New-ScheduledTaskAction -Execute $pwsh -Argument (Get-ArcBoxStartupArguments $work) -WorkingDirectory $work
-Invoke-ArcBoxOperation tasks 'Register startup task' 'ArcBox-PostReboot' {
-    Register-ScheduledTask -TaskName 'ArcBox-PostReboot' -TaskPath '\' -Principal $principal -Settings $settings `
-        -Trigger (New-ScheduledTaskTrigger -AtStartup) -Action $startupAction -ErrorAction Stop | Out-Null
+Invoke-ArcBoxOperation tasks 'Verify startup task' 'ArcBox-PostReboot' {
+    Assert-ArcBoxStartupTask $work
 }
 # Presentation only; this logon task cannot provision or determine readiness.
 $labUser = "$env:COMPUTERNAME\$adminUsername"
@@ -541,9 +554,9 @@ try {
     }
 }
 '@
-$desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
-$desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload"
-Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' {
+Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' -Optional {
+    $desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
+    $desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload"
     $signIn = New-ScheduledTaskTrigger -AtLogOn -User $labUser
     # A finite second trigger catches the arrival of BGInfo and test results in an already-open session.
     $refresh = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
@@ -554,7 +567,6 @@ Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presen
         -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)) `
         -ErrorAction Stop | Out-Null
 }
-Write-ArcBoxJournal tasks INFO 'Student presentation task registered. It has not run; it waits for student sign-in and is not part of unattended readiness.'
 try {
     $student07 = Join-Path $Env:ArcBoxDir 'Student07'
     $null = New-Item -Path $student07 -ItemType Directory -ErrorAction Stop
@@ -600,7 +612,12 @@ $stage = 'reboot'
 $fallback = 'task-register'
 # A separate one-shot task gives CSE time to return; the startup worker independently checks the subsequent boot.
 Invoke-ArcBoxOperation reboot 'Save prepared boot checkpoint' 'PreparedOnBoot.txt' {
-    Set-Content -LiteralPath $bootMarker -Value $clientBoot -Encoding ASCII
+    Write-ArcBoxDevLiveBytes $bootMarker ([Text.Encoding]::ASCII.GetBytes($clientBoot)) -RequireNew
+    $workerPath = Join-Path $work 'ArcBoxPostReboot.ps1'
+    Write-ArcBoxPrivateRecord (Join-Path $work 'bootstrap-ready.json') @{
+        runId=$runId; attemptId=$attempt; release=$admission.release; bootUtc=$clientBoot
+        workerSha256=(Get-FileHash -LiteralPath $workerPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    }
 }
 Invoke-ArcBoxOperation reboot 'Schedule client reboot' 'ArcBoxClientReboot' {
     Register-ArcBoxClientReboot -TaskName 'ArcBoxClientReboot' -Work $work -Boot $clientBoot
@@ -622,7 +639,7 @@ if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
     }
     $failure = $_
     if ($stage -ceq 'modules') {
-        Write-ArcBoxJournal bootstrap ERROR 'Bootstrap stopped at the blocking module gate, before BCD, SYSTEM continuation and Hyper-V.' `
+        Write-ArcBoxJournal bootstrap ERROR 'Bootstrap stopped at the blocking module gate. The startup task cannot enter the SYSTEM worker without a handoff.' `
             -Operation 'Stop at module gate' -Detail @{terminalGate='modules'; notReached=@('bcd','system-resume','hyperv')} `
             -Failure $failure -DetailedOnly
     }
@@ -641,8 +658,7 @@ if (Test-Path -LiteralPath (Join-Path $work 'hyperv-servicing.json')) {
     Invoke-ArcBoxDevLiveFlush
     try { Stop-Transcript | Out-Null }
     catch { Write-Warning 'Bootstrap could not close its transcript. Check the journal and extension output.' -WarningAction Continue }
+    $lock.Dispose()
 }
-if ($startupAttempt) {
-    # The CSE child returns the script's exit, not the last incidental native tool exit.
-    exit 0
-}
+# The CSE child returns the script's exit, not the last incidental native tool exit.
+exit 0

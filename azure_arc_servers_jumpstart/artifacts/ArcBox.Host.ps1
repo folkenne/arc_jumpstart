@@ -437,7 +437,9 @@ function Write-ArcBoxJournal {
         $summary = if ($Failure) { " Error type: $($Failure.Exception.GetType().FullName)." } else { '' }
         Write-Warning "Workshop journal write failed ($($failed -join ', ')) | Event $id | $Owner [$Stage/$Severity]. $Headline$summary Check task or extension output and surviving local logs." -WarningAction Continue
         if ($Durable -and @($failed | Where-Object { $_ -ne 'scripts\WorkshopDeployment.admin.log' }).Count) {
-            throw 'Required Bootstrap operation record could not be persisted.'
+            $journalError = [InvalidOperationException]::new('Required Bootstrap operation record could not be persisted.')
+            $journalError.Data['ArcBoxDurableJournalFailure'] = $true
+            throw $journalError
         }
     }
 }
@@ -594,12 +596,19 @@ function Complete-ArcBoxOperation {
 
 function Invoke-ArcBoxOperation {
     param([string]$Stage,[string]$Action,[string]$Target,[scriptblock]$Command,[string]$Version,[string]$Repository,[switch]$DetailedOnly,
-        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId)
+        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId,[switch]$Optional)
     $parent = if ($ParentOperationId) { @{ParentOperationId=$ParentOperationId} } else { @{} }
     $op = Start-ArcBoxOperation $Stage $Action $Target $Version $Repository -DetailedOnly:$DetailedOnly @parent
     try { & $Command }
     catch {
         $failure = $_
+        $cause = $failure.Exception.GetBaseException()
+        if ($Optional -and !$failure.Exception.Data['ArcBoxDurableJournalFailure'] -and !$cause.Data['ArcBoxDurableJournalFailure']) {
+            Write-ArcBoxJournal $Stage WARNING "$Action failed for $Target; provisioning continues." -Operation $Action `
+                -Failure $failure -Milestone -Durable -LabImpact 'This optional operation does not block delivery.' `
+                -Detail @{operationId=$op.operationId; target=$Target; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult}
+            return
+        }
         try { Complete-ArcBoxOperation $Stage $op -Failure $failure }
         catch { Write-Warning 'Operation failed, but its result record could not be persisted. Use the durable start as the last attempted action.' }
         throw $failure
@@ -1497,14 +1506,20 @@ function Read-ArcBoxPrivateRecord([string]$Path, [int]$Limit = 4096) {
     catch [System.Management.Automation.ItemNotFoundException] { return }
     if ($item -isnot [IO.FileInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
         $item.Length -le 0 -or $item.Length -gt $Limit) { throw 'Invalid private state record.' }
-    $record = [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop
+    $text = [IO.File]::ReadAllText($item.FullName)
+    if ($PSVersionTable.PSEdition -ceq 'Desktop') {
+        if (!$text.TrimStart().StartsWith('{')) { throw 'Invalid private state shape.' }
+        return ($text | ConvertFrom-Json -ErrorAction Stop)
+    }
+    $record = $text | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop
     if ($record -isnot [System.Collections.IDictionary]) { throw 'Invalid private state shape.' }
     $record
 }
 
-function Write-ArcBoxPrivateRecord([string]$Path, [System.Collections.IDictionary]$Record) {
+function Write-ArcBoxPrivateRecord([string]$Path, [System.Collections.IDictionary]$Record,
+    [ValidateRange(1,16384)][int]$Limit = 4096) {
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $Record -Depth 8 -Compress))
-    if ($bytes.Length -gt 4096) { throw 'Private state exceeds its size bound.' }
+    if ($bytes.Length -gt $Limit) { throw 'Private state exceeds its size bound.' }
     Write-ArcBoxDevLiveBytes $Path $bytes -RequireNew
 }
 
@@ -1627,11 +1642,11 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = '4efed55a2a79a4021ccadc824ae300fd5319080ede18051c53165f2c962c7eea'
+            Sha256 = '261dc364438a4b68f5a2bc38221b1ba7c0f104117afdc0613c68cddd795911c6'
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
-            Sha256 = 'db0a813d368ab8ffaa23fff27399c45119a241ca71013fda68e73a0135f66ff2'
+            Sha256 = 'a3b399b3727140cce3b67c5e90b09b00c055c8860ad46cba2f3968534d0f3e13'
         }
         'MonitorWorkbookLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/MonitorWorkbookLogonScript.ps1"
@@ -1721,7 +1736,42 @@ function Protect-ArcBoxDirectory {
 
 function Get-ArcBoxStartupArguments {
     param([string]$Work)
-    '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $Work 'ArcBoxPostReboot.ps1')
+    '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Startup' -f
+        (Join-Path $Work 'Invoke-ArcBoxBootstrapStartup.ps1')
+}
+
+function Get-ArcBoxStartupHostPath {
+    Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+}
+
+function Assert-ArcBoxStartupTask([string]$Work) {
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName 'ArcBox-PostReboot' -ErrorAction Stop
+    $action = @($task.Actions)
+    if ($task.Principal.UserId -notin 'SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18' -or
+        $task.Principal.LogonType -ne 'ServiceAccount' -or $task.Settings.MultipleInstances -ne 'IgnoreNew' -or
+        @($task.Triggers).Count -ne 1 -or $task.Triggers[0].CimClass.CimClassName -cne 'MSFT_TaskBootTrigger' -or
+        $action.Count -ne 1 -or $action[0].Execute -ine (Get-ArcBoxStartupHostPath) -or
+        $action[0].WorkingDirectory -ine $Work -or $action[0].Arguments -cne (Get-ArcBoxStartupArguments $Work)) {
+        Stop-ArcBoxHostStep task-dispatch 'The registered SYSTEM startup task does not match the reviewed launcher.'
+    }
+}
+
+function Enter-ArcBoxWorkerLock([string]$Work) {
+    try { [IO.File]::Open((Join-Path $Work 'startup.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { Stop-ArcBoxHostStep checkpoint 'Another worker owns the attempt lock.' }
+}
+
+function Read-ArcBoxBootstrapReady([string]$Work, $Admission) {
+    $ready = Read-ArcBoxPrivateRecord (Join-Path $Work 'bootstrap-ready.json')
+    if (!$ready) { return }
+    if (!$Admission -or !$Admission.bootUtc -or $ready.runId -cne $Admission.runId -or $ready.attemptId -cne $Admission.attemptId -or
+        $ready.release -cne $Admission.release -or !$ready.bootUtc -or $ready.workerSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+        [datetimeoffset]$ready.bootUtc -lt [datetimeoffset]$Admission.bootUtc -or
+        [datetimeoffset]$ready.bootUtc -gt [datetimeoffset]::UtcNow -or
+        (Get-Content -LiteralPath (Join-Path $Work 'PreparedOnBoot.txt') -Raw -ErrorAction Stop).Trim() -cne $ready.bootUtc) {
+        Stop-ArcBoxHostStep checkpoint 'The Bootstrap handoff does not match the admitted attempt and boot.'
+    }
+    $ready
 }
 
 function Invoke-ArcBoxCheckpoint {

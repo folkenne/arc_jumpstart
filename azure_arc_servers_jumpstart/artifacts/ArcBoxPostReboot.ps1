@@ -84,6 +84,8 @@ $lock = $null
 $transcribing = $false
 $deliveryBinding = $null
 $deliveryFacts = @{}
+$serverProof = $null
+$serversDispatched = $false
 try {
     . (Join-Path $PSScriptRoot 'ArcBox.Host.ps1')
     $entryPhase = 'load-machine-helper'
@@ -102,8 +104,7 @@ try {
     Assert-ArcBoxPowerShellPublisher $pwsh
     $entryPhase = 'acquire-startup-lock'
     # The file handle is a process-wide gate, not a phase-completion marker. It is released on interruption.
-    try { $lock = [IO.File]::Open((Join-Path $work 'startup.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-    catch [IO.IOException] { Stop-ArcBoxHostStep checkpoint 'Another startup worker owns the attempt lock.' }
+    $lock = Enter-ArcBoxWorkerLock $work
     $entryPhase = 'start-transcript'
     Start-Transcript -Path "C:\ArcBox\Logs\ArcBoxPostReboot-provisioning-$attempt.log" -Append | Out-Null
     $transcribing = $true
@@ -126,15 +127,14 @@ try {
         -Detail @{liveState='start'}
     $entryPhase = $null
     $stopPhase = 'verify-startup'
-    $task = Get-ScheduledTask -TaskPath '\' -TaskName 'ArcBox-PostReboot'
-    $action = @($task.Actions)
-    if ($task.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18') -or
-        $action.Count -ne 1 -or $action[0].Execute -ine $pwsh -or
-        $action[0].Arguments -cne (Get-ArcBoxStartupArguments $work) -or $action[0].WorkingDirectory -ine $work -or
-        $task.Principal.LogonType -ne 'ServiceAccount') {
-        Stop-ArcBoxHostStep task-dispatch 'The registered SYSTEM startup task does not match the reviewed worker.'
+    Assert-ArcBoxStartupTask $work
+    $admission = Read-ArcBoxPrivateRecord (Join-Path $work 'bootstrap-admission.json') 16384
+    $ready = Read-ArcBoxBootstrapReady $work $admission
+    if (!$ready -or $ready.attemptId -cne $attempt -or $ready.release -cne $release -or
+        $ready.runId -cne [Environment]::GetEnvironmentVariable('ArcBoxRunId','Machine')) {
+        Stop-ArcBoxHostStep task-dispatch 'Bootstrap did not hand off this worker attempt.'
     }
-    $prepared = (Get-Content -LiteralPath (Join-Path $work 'PreparedOnBoot.txt') -Raw).Trim()
+    $prepared = $ready.bootUtc
     Assert-ArcBoxPostReboot -PreparedOnBoot $prepared -CurrentBoot $boot -HyperVRunning $true
     $resumeEvidence = @{task='ArcBox-PostReboot'; principal='SYSTEM'; workerInstance=$worker.instance;
         preparedBoot=$prepared; state='entry-verified'}
@@ -151,10 +151,11 @@ try {
     $technicalPath = Join-Path $work 'post-reboot.ok'
     $technical = Read-ArcBoxTechnicalCompletion $technicalPath $deliveryBinding
     $serverProofPath = Join-Path $work 'servers-proof.json'
-    $serversDone = Test-Path -LiteralPath (Join-Path $work 'servers.ok') -PathType Leaf
-    $serversInterrupted = !$serversDone -and (Test-Path -LiteralPath (Join-Path $work 'servers.started') -PathType Leaf)
-    $serverProof = if ($serversDone) { Read-ArcBoxTechnicalCompletion $serverProofPath $deliveryBinding }
-    if (($serversDone -and !$serverProof) -or ($technical -and !$serversDone)) {
+    $serversIntentPath = Join-Path $work 'servers.started'
+    $serverProof = Read-ArcBoxServersProof $serverProofPath $deliveryBinding
+    $serversDone = [bool]$serverProof
+    $serversInterrupted = !$serversDone -and (Test-Path -LiteralPath $serversIntentPath -ErrorAction Stop)
+    if ($technical -and !$serversDone) {
         throw 'Technical completion or the required servers checkpoint is missing its bound proof.'
     }
     if ($technical -and ($technical.workerInstance -cne $serverProof.workerInstance -or
@@ -163,6 +164,7 @@ try {
         throw 'The worker completion does not match the bound server result.'
     }
     if ($terminal) {
+        Update-ArcBoxDesktopDelivery $work $terminal
         if ($technical) { Write-ArcBoxStudentCompletion $work $technical $terminal }
         return
     }
@@ -300,6 +302,8 @@ try {
                 foreach ($guest in Get-ArcBoxDeliveryGuestInventory) { $guestIds[$guest.Name] = ([guid]$guest.Id).ToString('D') }
                 if ($guestIds.Count -ne 6) { throw 'Cannot bind technical completion to the six provisioned guests.' }
                 $proof = $deliveryBinding.Clone()
+                $proof.kind = 'arcbox-servers-proof'
+                $proof.schemaVersion = 1
                 $proof.serverStartedUtc = $worker.startedAt
                 $proof.processId = $worker.processId
                 $proof.completedUtc = [datetime]::UtcNow.ToString('o')
@@ -312,17 +316,21 @@ try {
         }
     }
     if ($serversInterrupted) {
-        if (Test-Path -LiteralPath (Join-Path $work 'workbook.intent.json') -PathType Leaf) {
-            & $prepareWorkbook
-            if ($workbookProgress.failure -and $workbookProgress.failure.Exception.Data['ArcBoxRecoveryPending']) {
-                throw $workbookProgress.failure
-            }
-        }
         Stop-ArcBoxHostStep checkpoint 'Inspect the interrupted or active servers phase before recovery.'
     }
     if (!$recovered) {
-        Invoke-ArcBoxCheckpoint $work servers checkpoint $serverAction
-        $serverProof = Read-ArcBoxTechnicalCompletion $serverProofPath $deliveryBinding
+        Write-ArcBoxPrivateRecord $serversIntentPath $deliveryBinding
+        Write-ArcBoxHostEvent servers start
+        $serversDispatched = $true
+        try {
+            & $serverAction
+            $serverProof = Read-ArcBoxServersProof $serverProofPath $deliveryBinding
+            if (!$serverProof) { throw 'Nested guest setup did not publish its bound terminal proof.' }
+            Write-ArcBoxHostEvent servers ok
+        } catch {
+            Write-ArcBoxHostEvent servers failed (Get-ArcBoxHostFailureCode $_ 'checkpoint') -Failure $_
+            throw
+        }
     }
     if (!$technical) {
         if (!$workbookProgress.invoked) { & $prepareWorkbook }
@@ -365,14 +373,13 @@ try {
     Write-Warning "SYSTEM worker stopped [$failedPhase]; $receiptStatus." -WarningAction Continue
     if (!$entryPhase) {
         try {
-            $mayRecover = $original.Exception.Data['ArcBoxRecoveryPending'] -or
-                (Test-Path -LiteralPath (Join-Path $work 'servers.ok') -PathType Leaf)
+            $mayRecover = $original.Exception.Data['ArcBoxRecoveryPending'] -or [bool]$serverProof
             $level = if ($mayRecover) { 'WARNING' } else { 'ERROR' }
             Write-ArcBoxJournal post-reboot $level 'SYSTEM worker stopped. The report or dependent stages are not verified.' `
                 -Failure $original -Operation 'SYSTEM startup worker' -LastConfirmed 'See the last completed checkpoint for this attempt.' -Durable
             if (!$mayRecover) {
                 Write-ArcBoxHostEvent post-reboot failed (Get-ArcBoxHostFailureCode $original 'checkpoint') -Failure $original
-                if ($deliveryBinding -and (Test-Path -LiteralPath (Join-Path $work 'servers.started') -PathType Leaf) -and
+                if ($deliveryBinding -and $serversDispatched -and
                     !(Test-Path -LiteralPath (Join-Path $work 'lab-delivery.json'))) {
                     Complete-ArcBoxLabDelivery $work $deliveryBinding $deliveryFacts 'failed'
                 }

@@ -6,7 +6,7 @@ function Get-ArcBoxDeliveryCatalog {
         'provisioning|ArcBox-Client|required|01|Normal SYSTEM provisioning completed|ArcBoxPostReboot and post-reboot.ok|Inspect the first failed worker phase.',
         'rdp-local|ArcBox-Client|required|01|RDP enabled with NLA and its own listener on 3389|Terminal Server configuration, TermService and TCP listener|Inspect local RDP policy and TermService; do not open an NSG.',
         'client-tools|ArcBox-Client|required|01,02,04,10,11,13|Core PowerShell, VS Code, Azure CLI, Hyper-V console and SSH/SCP tools installed|Provisioned machine paths|Verify the required machine tools and Hyper-V installation.',
-        'guest-vms|Hyper-V|required|01,02,03,04,05,06,07,09,10,11,12,13,14,15,16,17|All six intended nested VMs running|Hyper-V inventory used by the desktop Pester suite|Inspect guest power and disk/boot diagnostics.',
+        'guest-vms|Hyper-V|required|01,02,03,04,05,06,07,09,10,11,12,13,14,15,16,17|All six intended nested VMs running|Bound Hyper-V inventory observed by the factory worker|Inspect guest power and disk/boot diagnostics.',
         'linux-access|Ubuntu-01,Ubuntu-02,Proxy|required|02,11|Distinct leases and a command over each existing pinned SSH session|Hyper-V leases and provisioning SSH sessions|Inspect the guest switch, lease and SSH host-key proof.',
         'proxy|ArcBox-Proxy|required|02|Squid allows the baseline ARM CONNECT and denies an unlisted test destination|Pinned proxy SSH session and bounded host curl CONNECT checks|Inspect the Squid service and baseline ACL; do not add exercise URLs.',
         'arc-connected|Win2K25,Ubuntu-01|required|02,03,04,05,06,07,09,10,11,12|Both designated machines observed Connected in this run|Attempt-bound Azure Arc inventory already verified by the worker|Inspect the two registration operations and Azure inventory.',
@@ -358,6 +358,18 @@ function Read-ArcBoxTechnicalCompletion([string]$Path, $Binding) {
     $record
 }
 
+function Read-ArcBoxServersProof([string]$Path, $Binding) {
+    $record = Read-ArcBoxTechnicalCompletion $Path $Binding
+    if (!$record) { return }
+    if ($record.kind -cne 'arcbox-servers-proof' -or $record.schemaVersion -ne 1 -or
+        ($record.processId -isnot [int] -and $record.processId -isnot [long]) -or $record.processId -lt 1 -or
+        @('ArcBox-Win2K25','ArcBox-Win2K22','ArcBox-SQL','ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy' |
+            Where-Object { !$record.guests.Contains($_) }).Count) {
+        throw 'Invalid terminal servers proof.'
+    }
+    $record
+}
+
 function Get-ArcBoxDeliveryRecoveryFacts([string]$Work, $Technical, [pscredential]$Credential, $Pins,
     [scriptblock]$ObserveWorkbook, [hashtable]$Facts) {
     Wait-ArcBoxDeliveryGuests $Technical
@@ -507,6 +519,54 @@ function Write-ArcBoxStudentCompletion([string]$Work, $Technical, $Report, [stri
     }
 }
 
+function Update-ArcBoxDesktopDelivery([string]$Work, $Report, [string]$WrittenSha256,
+    [string]$Directory = 'C:\ArcBox') {
+    Invoke-ArcBoxOperation post-reboot 'Project factory report to desktop' 'ArcBox status' -Optional {
+        $receiptPath = Join-Path $Work 'lab-delivery.desktop.json'
+        if ($WrittenSha256) {
+            # Only the report writer may attest the original bytes, not a later reader.
+            Write-ArcBoxPrivateRecord $receiptPath @{runId=$Report.runId; attemptId=$Report.attemptId
+                release=$Report.release; bootUtc=$Report.bootUtc; sha256=$WrittenSha256}
+        }
+        $receipt = Read-ArcBoxPrivateRecord $receiptPath
+        if (!$receipt -or @('runId','attemptId','release','bootUtc' |
+                Where-Object { $receipt[$_] -cne $Report[$_] }).Count -or
+            $receipt.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+            (Get-FileHash -LiteralPath (Join-Path $Work 'lab-delivery.json') -Algorithm SHA256 -ErrorAction Stop).Hash -ine $receipt.sha256) {
+            throw 'Desktop projection requires the original report provenance and digest.'
+        }
+        foreach ($path in $Directory,(Join-Path $Directory 'Status'),(Join-Path $Directory 'Tests')) {
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($item -isnot [IO.DirectoryInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Desktop projection target is not a regular directory.'
+            }
+        }
+        $required = @($Report.checks | Where-Object impact -CEQ required)
+        $passed = @($required | Where-Object status -CEQ passed).Count
+        $failed = @($required | Where-Object status -CEQ failed).Count
+        $observed = if ([datetimeoffset]$Report.bootUtc -eq [datetimeoffset](Get-ArcBoxBootTime)) {
+            'Recorded on this boot'
+        } else { 'Recorded on an earlier boot' }
+        $entries = [ordered]@{
+            'Status\DeploymentStatus.txt' = ("Verified factory report: $($Report.verdict)`r`n" +
+                "$observed at $($Report.completedUtc).`r`n" +
+                "Required checks: $passed/$($required.Count) passed; $failed failed; $($required.Count-$passed-$failed) not verified.`r`n" +
+                "SHA-256: $($receipt.sha256)`r`n" +
+                "Current availability and the external student path are not established by this report.`r`n")
+            'Tests\arcbox-tests-succeeded.txt' = "$passed (recorded)"
+            'Tests\arcbox-tests-failed.txt' = "$failed (recorded)"
+        }
+        foreach ($entry in $entries.GetEnumerator()) {
+            $dest = Join-Path $Directory $entry.Key
+            $temp = Join-Path (Split-Path -Parent $dest) ('.'+[guid]::NewGuid().ToString('N')+'.tmp')
+            try {
+                [IO.File]::WriteAllText($temp,[string]$entry.Value,[Text.Encoding]::ASCII)
+                [IO.File]::Move($temp,$dest,$true)
+            } finally { [IO.File]::Delete($temp) }
+        }
+    }
+}
+
 function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, [string]$Provisioning, [switch]$Recovered) {
     $path = Join-Path $Work 'lab-delivery.json'
     if (Test-Path -LiteralPath $path) { throw 'A final lab delivery report already exists for this attempt.' }
@@ -534,4 +594,5 @@ function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, 
     }
     Write-ArcBoxJournal post-reboot INFO "Factory lab delivery report written: $($report.verdict). Blob transport: $transport." `
         -Operation 'Lab delivery report' -Detail @{sha256=$hash; verdict=$report.verdict; transport=$transport; httpStatus=$status} -DetailedOnly -Durable
+    Update-ArcBoxDesktopDelivery $Work $report -WrittenSha256 $hash
 }

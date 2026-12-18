@@ -774,44 +774,6 @@ if ($packageFailures.ContainsKey($Ubuntu01vmName)) {
         -Failure $packageFailures[$Ubuntu01vmName] -Detail @{target=$Ubuntu01vmName; outcome='not-reached'} -Milestone -Durable
 }
 
-try {
-    $tests = Join-Path $Env:ArcBoxDir 'Tests'
-    $guestStates = @{}
-    foreach ($vm in Get-VM -Name @($Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName)) {
-        $guestStates[$vm.Name] = [string]$vm.State
-    }
-    $arcStates = @{}
-    foreach ($vmName in $Win2k25vmName,$Ubuntu01vmName) {
-        $arcStates[$vmName] = $arcConnected.ContainsKey($vmName)
-    }
-    $pester = Join-Path $env:ProgramFiles 'PowerShell\Modules\Pester\6.2.0\Pester.psd1'
-    Import-Module -Name $pester -ErrorAction Stop
-    $checks = New-PesterContainer -Path (Join-Path $tests 'arcbox-desktop.tests.ps1') `
-        -Data @{ GuestStates=$guestStates; ArcStates=$arcStates } -ErrorAction Stop
-    $result = Invoke-Pester -Container $checks -Output None -PassThru
-    if (($result.PSObject.Properties['FailedBlocksCount'] -and $result.FailedBlocksCount -gt 0) -or
-        $result.PassedCount + $result.FailedCount -ne 8) { throw 'LevelUp desktop test results are incomplete.' }
-    $readback = [ordered]@{
-        (Join-Path $tests 'arcbox-tests-succeeded.txt') = [string]$result.PassedCount
-        (Join-Path $tests 'arcbox-tests-failed.txt') = [string]$result.FailedCount
-        (Join-Path $Env:ArcBoxDir 'Status\DeploymentStatus.txt') =
-            "LevelUp desktop snapshot ($( [datetime]::UtcNow.ToString('u') ))`r`n" +
-            "Tests succeeded: $($result.PassedCount)`r`nTests failed: $($result.FailedCount)`r`n" +
-            "Scope: six Hyper-V guest states and the two expected Azure Arc connections.`r`n" +
-            "This is not a student readiness verdict.`r`n"
-    }
-    foreach ($entry in $readback.GetEnumerator()) {
-        $dest = $entry.Key
-        $temp = Join-Path (Split-Path -Parent $dest) ([guid]::NewGuid().ToString('N') + '.tmp')
-        try {
-            [IO.File]::WriteAllText($temp, [string]$entry.Value, [Text.Encoding]::ASCII)
-            [IO.File]::Move($temp, $dest, $true)
-        } finally { [IO.File]::Delete($temp) }
-    }
-    Write-ArcBoxJournal servers INFO 'LevelUp desktop test counts recorded; they do not attest student readiness.' -Milestone
-} catch {
-    Write-ArcBoxJournal servers WARNING 'LevelUp desktop test counts could not be published. Provisioning continues.' -Failure $_ -Milestone
-}
 if ($arcFailures.Count -eq 0) {
     Write-ArcBoxHostEvent arc-connect ok
 } else {

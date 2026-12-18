@@ -14,7 +14,8 @@ param (
     [string]$changeTrackingDCR,
     [string]$vmInsightsDCR,
     [string]$dataDiskIdBase64,
-    [string]$bootstrapOptionsBase64
+    [string]$bootstrapOptionsBase64,
+    [switch]$Startup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -152,7 +153,7 @@ function Write-ArcBoxStartupRecord($Event, $Code, $Summary) {
     } finally { $stream.Dispose() }
 }
 
-function New-ArcBoxBootstrapProcess($ChildPath, $ChildArguments, $ChildRun, $ChildAttempt) {
+function New-ArcBoxBootstrapProcess($ChildPath, $ChildArguments, $ChildRun, $ChildAttempt, [switch]$Resume) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $info.WorkingDirectory = Split-Path -Parent $ChildPath
@@ -180,6 +181,8 @@ try {
     $info.EnvironmentVariables['ARCBOX_CSE_CHILD_PATH'] = $ChildPath
     $info.EnvironmentVariables['ARCBOX_CSE_STARTUP_RUN'] = $ChildRun
     $info.EnvironmentVariables['ARCBOX_CSE_STARTUP_ATTEMPT'] = $ChildAttempt
+    if ($Resume) { $info.EnvironmentVariables['ARCBOX_BOOTSTRAP_RESUME'] = '1' }
+    else { $info.EnvironmentVariables.Remove('ARCBOX_BOOTSTRAP_RESUME') }
     $child = [Diagnostics.Process]::new()
     $child.StartInfo = $info
     $child
@@ -215,8 +218,8 @@ function Write-ArcBoxStartupSummary($Result, [scriptblock]$Local, [scriptblock]$
     $summary
 }
 
-function Enter-ArcBoxStartupGuard([Threading.Mutex]$Mutex) {
-    try { $Mutex.WaitOne(0) }
+function Enter-ArcBoxStartupGuard([Threading.Mutex]$Mutex, [int]$TimeoutMilliseconds = 0) {
+    try { $Mutex.WaitOne($TimeoutMilliseconds) }
     catch [Threading.AbandonedMutexException] { $true }
 }
 
@@ -229,6 +232,136 @@ function Close-ArcBoxStartupResources($Child, [Threading.Mutex]$Mutex, [bool]$Ow
             finally { $Mutex.Dispose() }
         }
     }
+}
+
+function Assert-ArcBoxPrivateStartupDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item -isnot [IO.DirectoryInfo]) { throw 'Startup requires a private directory.' }
+    for ($parent = $item; $parent; $parent = $parent.Parent) {
+        if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid private startup path.' }
+    }
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $system = 'S-1-5-18'
+    $admins = 'S-1-5-32-544'
+    $rules = @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
+        Where-Object AccessControlType -EQ Allow | ForEach-Object {$_.IdentityReference.Value})
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $system,$admins -or
+        $system -notin $rules -or @($rules | Where-Object { $_ -notin $system,$admins }).Count) {
+        throw 'Invalid private startup access rules.'
+    }
+}
+
+function Get-ArcBoxBootstrapStartupRoute([string]$Work, $Admission, [string]$Boot) {
+    $ready = Read-ArcBoxBootstrapReady $Work $Admission
+    if ($ready) {
+        if ([datetimeoffset]$Boot -gt [datetimeoffset]$ready.bootUtc) { return 'worker' }
+        return 'wait'
+    }
+    if ([datetimeoffset]$Boot -le [datetimeoffset]$Admission.bootUtc) { return 'wait' }
+    foreach ($name in 'bootstrap-resume.json','hyperv-servicing.json','hyperv-bcd-reboot.json',
+        'hyperv-bcd-write.ok','hyperv-install.started','hyperv-install.ok','ArcBoxClientReboot.claim') {
+        if (Test-Path -LiteralPath (Join-Path $Work $name) -ErrorAction Stop) {
+            throw 'Bootstrap resumed already or reached an incomplete Hyper-V transition. Do not replay it.'
+        }
+    }
+    'bootstrap'
+}
+
+function New-ArcBoxBootstrapAdmission([string]$Work, [string]$Sources, $Arguments, [string]$Run, [string]$Attempt, [string]$Release) {
+    $metadata = Read-ArcBoxMetadataJson '/metadata/instance/compute?api-version=2021-11-01'
+    if ($metadata.vmId -inotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or
+        $metadata.name -ine 'ArcBox-Client' -or $metadata.azEnvironment -ine 'AzurePublicCloud' -or
+        $metadata.resourceGroupName -ine $Arguments.resourceGroup -or $metadata.subscriptionId -ine $Arguments.subscriptionId -or
+        $metadata.location -ine $Arguments.azureLocation) { throw 'CSE inputs are not bound to this Azure client.' }
+    $files = @{}
+    foreach ($name in 'Invoke-ArcBoxBootstrapStartup.ps1','Bootstrap.ps1','ArcBox.Host.ps1') {
+        $path = Join-Path $Sources $name
+        if (!(Get-ArcBoxStartupFile $path)) { throw 'A CSE input is missing.' }
+        $dest = Join-Path $Work $name
+        [IO.File]::Copy($path,$dest,$false)
+        $files[$name] = (Get-FileHash -LiteralPath $dest -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    }
+    Write-ArcBoxPrivateRecord (Join-Path $Work 'bootstrap-admission.json') @{
+        schemaVersion=1; runId=$Run; attemptId=$Attempt; release=$Release; bootUtc=(Get-ArcBoxBootTime)
+        vmId=$metadata.vmId; files=$files; arguments=$Arguments
+    } -Limit 16384
+    $action = New-ScheduledTaskAction -Execute (Get-ArcBoxStartupHostPath) -Argument (Get-ArcBoxStartupArguments $Work) -WorkingDirectory $Work
+    Register-ScheduledTask -TaskName 'ArcBox-PostReboot' -TaskPath '\' -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Principal (New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest) `
+        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4)) -ErrorAction Stop | Out-Null
+    Assert-ArcBoxStartupTask $Work
+}
+
+function Invoke-ArcBoxAdmittedStartup([string]$Work) {
+    Assert-ArcBoxPrivateStartupDirectory $Work
+    $path = Join-Path $Work 'bootstrap-admission.json'
+    $item = Get-ArcBoxStartupFile $path
+    if (!$item -or $item.Length -lt 1 -or $item.Length -gt 16384) { throw 'No readable Bootstrap admission.' }
+    $admission = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop
+    $attempt = Split-Path -Leaf $Work
+    if ($admission.schemaVersion -ne 1 -or $attempt -cnotmatch '\A[a-f0-9]{32}\z' -or
+        $Work -ine (Join-Path $env:ProgramFiles "ArcBoxPrivate\$attempt") -or $admission.attemptId -cne $attempt -or
+        $admission.runId -cnotmatch '\A[a-f0-9]{32}\z' -or $admission.release -cnotmatch '\A[a-f0-9]{40}\z' -or !$admission.bootUtc -or
+        $admission.arguments.templateBaseUrl -cne "https://raw.githubusercontent.com/folkenne/arc_jumpstart/$($admission.release)/azure_arc_servers_jumpstart/") {
+        throw 'Invalid Bootstrap admission binding.'
+    }
+    foreach ($name in 'Invoke-ArcBoxBootstrapStartup.ps1','Bootstrap.ps1','ArcBox.Host.ps1') {
+        $source = Join-Path $Work $name
+        if (!(Get-ArcBoxStartupFile $source) -or $admission.files.$name -cnotmatch '\A[a-f0-9]{64}\z' -or
+            (Get-FileHash -LiteralPath $source -Algorithm SHA256 -ErrorAction Stop).Hash -ine $admission.files.$name) {
+            throw 'An admitted startup script changed.'
+        }
+    }
+    . (Join-Path $Work 'ArcBox.Host.ps1')
+    Assert-ArcBoxStartupTask $Work
+    $metadata = Read-ArcBoxMetadataJson '/metadata/instance/compute?api-version=2021-11-01'
+    if (!$admission.vmId -or $metadata.vmId -ine $admission.vmId -or $metadata.name -ine 'ArcBox-Client' -or
+        $metadata.azEnvironment -ine 'AzurePublicCloud' -or $metadata.resourceGroupName -ine $admission.arguments.resourceGroup -or
+        $metadata.subscriptionId -ine $admission.arguments.subscriptionId -or $metadata.location -ine $admission.arguments.azureLocation) {
+        throw 'The startup task reached a different Azure client.'
+    }
+    $boot = Get-ArcBoxBootTime
+    switch -CaseSensitive (Get-ArcBoxBootstrapStartupRoute $Work $admission $boot) {
+        'wait' { return 0 }
+        'bootstrap' {
+            Write-ArcBoxPrivateRecord (Join-Path $Work 'bootstrap-resume.json') @{
+                runId=$admission.runId; attemptId=$attempt; release=$admission.release; bootUtc=$boot
+            }
+            $childArgs = @{}
+            foreach ($item in $admission.arguments.PSObject.Properties) { $childArgs[$item.Name] = $item.Value }
+            $process = New-ArcBoxBootstrapProcess (Join-Path $Work 'Bootstrap.ps1') $childArgs $admission.runId $attempt -Resume
+            try {
+                if (!$process.Start()) { throw 'Bootstrap resume dispatch could not be confirmed; do not retry.' }
+                $process.WaitForExit()
+                if ($process.ExitCode -ne 0) { return $process.ExitCode }
+                if (!(Read-ArcBoxBootstrapReady $Work $admission)) { throw 'Resumed Bootstrap did not publish its bound handoff.' }
+                return 0
+            } finally { $process.Dispose() }
+        }
+        'worker' {
+            $ready = Read-ArcBoxBootstrapReady $Work $admission
+            $worker = Join-Path $Work 'ArcBoxPostReboot.ps1'
+            Assert-ArcBoxPrivateScript $worker $ready.workerSha256
+            $pwsh = Get-ArcBoxMachinePowerShellPath
+            $null = Get-ArcBoxMachinePowerShellVersion $pwsh
+            & $pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker *> $null
+            return $LASTEXITCODE
+        }
+        default { throw 'Unexpected Bootstrap startup route.' }
+    }
+}
+
+if ($Startup) {
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') { throw 'The startup task requires SYSTEM.' }
+    $guard = [Threading.Mutex]::new($false,'Global\ArcBoxBootstrapStartup')
+    $held = $false
+    try {
+        # A CSE redelivery can briefly hold the controller while refusing the existing admission.
+        $held = Enter-ArcBoxStartupGuard $guard 30000
+        if (!$held) { throw 'Another startup controller owns this attempt.' }
+        $code = Invoke-ArcBoxAdmittedStartup $PSScriptRoot
+    } finally { Close-ArcBoxStartupResources $null $guard $held }
+    exit $code
 }
 
 $result = New-ArcBoxStartupResult not_started 1 'The startup preconditions could not be verified.'
@@ -267,11 +400,14 @@ try {
         $occupied = { (Get-ArcBoxStartupFile $claim) -or [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine') }
         $priorStartup = Get-ArcBoxStartupFile $startupLog
         $journalReady = $true
-        if ((& $occupied) -or $priorStartup) {
+        if ((& $occupied) -or $priorStartup -or (Get-ScheduledTask -TaskPath '\' -TaskName 'ArcBox-PostReboot' -ErrorAction SilentlyContinue)) {
             $result = New-ArcBoxStartupResult uncertain 1 'A prior startup journal or Bootstrap claim exists. No new process was created.'
         } else {
             Write-ArcBoxStartupRecord 'StartupOpened' $null 'The CSE startup control opened one diagnostic window.'
-            $child = New-ArcBoxBootstrapProcess $childPath $arguments $run $attempt
+            $work = Join-Path $privateRoot $attempt
+            New-ArcBoxPrivateScriptDirectory $work
+            New-ArcBoxBootstrapAdmission $work $PSScriptRoot $arguments $run $attempt $release
+            $child = New-ArcBoxBootstrapProcess (Join-Path $work 'Bootstrap.ps1') $arguments $run $attempt
             $clock = [Diagnostics.Stopwatch]::new()
             $dispatchPossible = $true
             $result = Invoke-ArcBoxStartupGate -Elapsed { $clock.ElapsedMilliseconds } -Wait {
@@ -290,7 +426,8 @@ try {
                 $child.WaitForExit()
                 $child.ExitCode
             } -Claimed {
-                Test-ArcBoxStartupReceipt $claim $attempt
+                (Test-ArcBoxStartupReceipt $claim $attempt) -and
+                    [bool](Read-ArcBoxBootstrapReady $work (Read-ArcBoxPrivateRecord (Join-Path $work 'bootstrap-admission.json') 16384))
             } -FailureDetail { Get-ArcBoxBootstrapFailureDetail $logs $privateRoot $attempt }
         }
     }
