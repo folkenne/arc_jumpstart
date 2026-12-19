@@ -154,6 +154,7 @@ $script:ArcBoxHostReasons = @{
     'machine-reboot-required' = 'Inspect the installer and servicing state before any approved recovery reboot.'
     'dsc-config' = 'Check the required machine configuration and observed Hyper-V state.'
     'checkpoint' = 'Inspect the saved attempt; do not replay an interrupted mutating phase.'
+    'servers-intent-without-proof' = 'Check the previous worker and the bound guest effects. Do not replay servers without evidence.'
     'workbook' = 'Inspect the named workbook ARM operation and its terminal result.'
     'task-dispatch' = 'Inspect the exact downstream task and its last result.'
     'guest-access' = 'Check the VM switch, distinct IPv4 leases and SSH readiness.'

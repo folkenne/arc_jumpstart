@@ -316,7 +316,20 @@ try {
         }
     }
     if ($serversInterrupted) {
-        Stop-ArcBoxHostStep checkpoint 'Inspect the interrupted or active servers phase before recovery.'
+        try {
+            $dispatch = Read-ArcBoxPrivateRecord (Join-Path $work 'workbook.dispatch.json')
+            if ($dispatch) {
+                if ($dispatch.run -cne $deliveryBinding.runId -or $dispatch.attempt -cne $deliveryBinding.attemptId -or
+                    $dispatch.release -cne $deliveryBinding.release) {
+                    Stop-ArcBoxHostStep workbook 'The workbook dispatch is not bound to this attempt.'
+                }
+                & $observeWorkbook
+            }
+        } catch {
+            Write-ArcBoxJournal workbook WARNING 'The workbook dispatch could not be read or verified; servers will not be replayed.' `
+                -Failure $_ -Durable
+        }
+        Stop-ArcBoxHostStep servers-intent-without-proof 'Servers intent has no bound terminal proof. Do not replay servers.'
     }
     if (!$recovered) {
         Write-ArcBoxPrivateRecord $serversIntentPath $deliveryBinding
