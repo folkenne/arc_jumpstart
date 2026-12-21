@@ -1651,7 +1651,19 @@ function Get-ArcBoxScriptPins {
         }
         'MonitorWorkbookLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/MonitorWorkbookLogonScript.ps1"
-            Sha256 = '94df2ff2cb4033268e2b3c2d7c98acaff7fc98e873015bf81c460c22a773f406'
+            Sha256 = '4963dd8c22837db61271ebafcdddfd923fd76f834d35913ddc75ac9361e4d393'
+        }
+        'ArcBoxPostReboot.ps1' = @{
+            Uri = "${TemplateBaseUrl}artifacts/ArcBoxPostReboot.ps1"
+            Sha256 = 'f7c379d6c327276a4749455dd5de607970be4d23a9f2497269050c0258d73a4d'
+        }
+        'ArcBox.RecoveryWitness.ps1' = @{
+            Uri = "${TemplateBaseUrl}artifacts/ArcBox.RecoveryWitness.ps1"
+            Sha256 = 'f0839338ca7e367ca805c243e8274e84fac7b9024831d002b1090661314f78f4'
+        }
+        'ArcBox.RecoveryWitness.catalog.json' = @{
+            Uri = "${TemplateBaseUrl}artifacts/ArcBox.RecoveryWitness.catalog.json"
+            Sha256 = '9c3d7194e37733a80b694505759c19eb6f0c8e02c013216ba28b05003cfd70bf'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"

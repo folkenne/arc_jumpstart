@@ -383,7 +383,9 @@ Save-ArcBoxBootstrapArtifact 'monitoring/arc-inventory-workbook.json' "$Env:ArcB
 Save-ArcBoxBootstrapArtifact 'monitoring/arc-osperformance-workbook.json' "$Env:ArcBoxDir\arc-osperformance-workbook.json"
 Save-ArcBoxBootstrapArtifact 'LogInstructions.txt' "$Env:ArcBoxLogsDir\LogInstructions.txt"
 Save-ArcBoxBootstrapArtifact 'dsc/common.dsc.yml' "$Env:ArcBoxDscDir\common.dsc.yml"
-Save-ArcBoxBootstrapArtifact 'ArcBoxPostReboot.ps1' (Join-Path $work 'ArcBoxPostReboot.ps1')
+Receive-ArcBoxPinnedScript $templateBaseUrl 'ArcBoxPostReboot.ps1' (Join-Path $work 'ArcBoxPostReboot.ps1')
+Receive-ArcBoxPinnedScript $templateBaseUrl 'ArcBox.RecoveryWitness.ps1' (Join-Path $work 'ArcBox.RecoveryWitness.ps1')
+Receive-ArcBoxPinnedScript $templateBaseUrl 'ArcBox.RecoveryWitness.catalog.json' (Join-Path $work 'ArcBox.RecoveryWitness.catalog.json')
 Save-ArcBoxBootstrapArtifact 'squid.conf' "$Env:ArcBoxDir\squid.conf"
 Save-ArcBoxBootstrapArtifact 'whitelist.txt' "$Env:ArcBoxDir\whitelist.txt"
 Save-ArcBoxBootstrapArtifact 'ct.txt' "$Env:ArcBoxDir\ct.txt"

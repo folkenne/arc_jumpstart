@@ -1,4 +1,4 @@
-param([switch]$ObserveOnly)
+param([switch]$ObserveOnly, $Witness)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ArcBox.Host.ps1')
@@ -71,7 +71,7 @@ function Stop-ArcBoxWorkbookPending {
 
 function Complete-ArcBoxWorkbookIntent {
     param([string]$Work, $Expected, $Template, [securestring]$Token, [string]$TemplateText,
-        [switch]$ObserveOnly, [int]$ReadSeconds = 180)
+        [switch]$ObserveOnly, [int]$ReadSeconds = 180, $Witness)
     $intentPath = Join-Path $Work 'workbook.intent.json'
     $dispatchPath = Join-Path $Work 'workbook.dispatch.json'
     $okPath = Join-Path $Work 'workbook.ok'
@@ -89,6 +89,11 @@ function Complete-ArcBoxWorkbookIntent {
     $state = Get-ArcBoxWorkbookState $Expected $Token $Template
     if (!$dispatch) {
         if ($ObserveOnly) { Stop-ArcBoxWorkbookPending }
+        if (!$Witness -or $Witness.tuple.run -cne $Expected.run -or $Witness.tuple.attempt -cne $Expected.attempt -or
+            $Witness.tuple.revision -cne $Expected.release -or $Witness.tuple.workbookDeployment -cne $Expected.deploymentName) {
+            throw 'foreign-witness-tuple'
+        }
+        $null = @(Get-ArcBoxWitnessWriterFrames $Witness ([datetimeoffset]::UtcNow))
         if ($state -cne 'absent') { Stop-ArcBoxHostStep workbook 'Workbook state already exists without the matching dispatch claim.' }
         if (!$intent) { Write-ArcBoxPrivateRecord $intentPath $Expected }
         $parameterSource = [IO.File]::ReadAllText((Join-Path $Work 'mgmtMonitorWorkbook.parameters.json')) |
@@ -100,6 +105,7 @@ function Complete-ArcBoxWorkbookIntent {
         [IO.File]::WriteAllText($templatePath,$TemplateText)
         [IO.File]::WriteAllText($parameterPath,(ConvertTo-Json -InputObject $parameterSource -Depth 10))
         Write-ArcBoxPrivateRecord $dispatchPath $Expected
+        Write-ArcBoxWitnessAttempt -Witness $Witness -Site 'workbook-submit'
         try {
             Invoke-ArcBoxAz @('deployment','group','create','--name',$Expected.deploymentName,'--subscription',$Expected.subscription,
                 '--resource-group',$Expected.group,'--template-file',$templatePath,'--parameters',$parameterPath,
@@ -119,7 +125,7 @@ function Complete-ArcBoxWorkbookIntent {
         -Owner 'MonitorWorkbookLogonScript.ps1' -Durable
 }
 
-function Invoke-ArcBoxWorkbook([string]$Work, [switch]$ObserveOnly, [int]$ReadSeconds = 180) {
+function Invoke-ArcBoxWorkbook([string]$Work, [switch]$ObserveOnly, [int]$ReadSeconds = 180, $Witness) {
     $attempt = [Environment]::GetEnvironmentVariable('ArcBoxAttemptId','Machine')
     $run = [Environment]::GetEnvironmentVariable('ArcBoxRunId','Machine')
     $base = [Environment]::GetEnvironmentVariable('templateBaseUrl','Machine')
@@ -172,7 +178,7 @@ function Invoke-ArcBoxWorkbook([string]$Work, [switch]$ObserveOnly, [int]$ReadSe
             deployment="$scope/Microsoft.Resources/deployments/$deploymentName"; workbook="$scope/Microsoft.Insights/workbooks/$guid";
             templateHash=$templateHash}
         Complete-ArcBoxWorkbookIntent -Work $Work -Expected $expected -Template $template -Token $token `
-            -TemplateText $raw -ObserveOnly:$ObserveOnly -ReadSeconds $ReadSeconds
+            -TemplateText $raw -ObserveOnly:$ObserveOnly -ReadSeconds $ReadSeconds -Witness $Witness
     } finally {
         if ($token) { $token.Dispose() }
         $env:AZURE_CONFIG_DIR = $previous
@@ -181,7 +187,7 @@ function Invoke-ArcBoxWorkbook([string]$Work, [switch]$ObserveOnly, [int]$ReadSe
 
 if (!$ObserveOnly) { Start-Transcript -Path 'C:\ArcBox\Logs\MonitorWorkbookLogonScript.log' -Append | Out-Null }
 try {
-    Invoke-ArcBoxWorkbook -Work $PSScriptRoot -ObserveOnly:$ObserveOnly
+    Invoke-ArcBoxWorkbook -Work $PSScriptRoot -ObserveOnly:$ObserveOnly -Witness $Witness
 } finally {
     if (!$ObserveOnly) {
         try { Stop-Transcript | Out-Null }

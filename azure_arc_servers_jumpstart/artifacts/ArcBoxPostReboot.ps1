@@ -75,6 +75,122 @@ function Write-ArcBoxWorkerEntryFailure([string]$Phase, [string]$StartedUtc, [st
     Save-ArcBoxWorkerEntryReceipt $dir $receipt -Unhandled:$Unhandled
 }
 
+function Get-ArcBoxRecoveryTrialTarget($Catalog, [string]$Run) {
+    $target = $Catalog.target
+    if (!$target -or $target.runId -cne $Run -or $Run -cnotmatch '\A[a-f0-9]{32}\z' -or
+        $target.group -cnotmatch '\Arg-arcbox-itpro-r[0-9]{4}\z' -or $target.group -ceq 'rg-arcbox-itpro-r0031' -or
+        $target.subscription -cnotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or $target.region -cne 'swedencentral') {
+        throw 'Recovery witness variant has no bound trial target.'
+    }
+    $scope = Get-ArcBoxDevLiveMachineScope
+    if (!$scope.system -or $scope.group -ine $target.group -or $scope.subscription -ine $target.subscription) {
+        throw 'Recovery trial is outside its proposed SYSTEM deployment scope.'
+    }
+    $compute = Read-ArcBoxMetadataJson '/metadata/instance/compute?api-version=2021-11-01'
+    if ($compute.subscriptionId -ine $scope.subscription -or $compute.resourceGroupName -ine $scope.group -or
+        $compute.location -ine $target.region -or $compute.azEnvironment -ine 'AzurePublicCloud' -or
+        $compute.name -ine 'ArcBox-Client' -or $compute.vmId -inotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z') {
+        throw 'Recovery trial VM metadata does not match the proposed deployment scope.'
+    }
+    $machine = [guid]::Empty
+    $value = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop
+    if (![guid]::TryParse($value,[ref]$machine) -or $machine -eq [guid]::Empty) {
+        throw 'Recovery trial machine identity could not be verified.'
+    }
+    @{group=$scope.group; subscription=$scope.subscription;vmId=([guid]$compute.vmId).ToString('D');
+        machineHash=(Get-ArcBoxDevLiveHash ([Text.Encoding]::ASCII.GetBytes($machine.ToString('D'))))}
+}
+
+function Test-ArcBoxRecoveryTrialBootFence([ValidatePattern('\A[a-f0-9]{32}\z')][string]$Nonce) {
+    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+    try {
+        $key = $registry.OpenSubKey("SOFTWARE\ArcBox-DeferredReboot-$Nonce")
+        if (!$key) { return $false }
+        try {
+            if ($key.GetValue('Nonce') -cne $Nonce) { throw 'Recovery trial boot fence is inconsistent.' }
+            return $true
+        } finally { $key.Dispose() }
+    } finally { $registry.Dispose() }
+}
+
+function Request-ArcBoxRecoveryTrialRestart($Binding) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $comment = "ArcBox recovery trial run $($Binding.runId) attempt $($Binding.attemptId)"
+    & "$env:SystemRoot\System32\shutdown.exe" /r /t 0 /d p:4:1 /c $comment
+    if ($LASTEXITCODE -ne 0) {
+        Stop-ArcBoxHostStep reboot-pending "Recovery trial restart request failed (exit $LASTEXITCODE); do not repeat it."
+    }
+}
+
+function Invoke-ArcBoxRecoveryTrialGate([string]$Work, $Binding, $Technical, $ServerProof, $Target, $Witness) {
+    try {
+        if (!$Technical -or !$Technical.completedOnBootUtc -or !$Binding.bootUtc -or
+            $Binding.attemptId -cnotmatch '\A[a-f0-9]{32}\z' -or $Binding.release -cnotmatch '\A[a-f0-9]{40}\z') {
+            throw 'Recovery trial requires bound technical completion and boot evidence.'
+        }
+        foreach ($field in 'runId','attemptId','release') {
+            if ($Binding[$field] -cne $Technical[$field]) { throw 'Recovery trial has foreign technical completion.' }
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $Work 'servers-proof.json') -PathType Leaf -ErrorAction Stop) -or
+            !(Test-Path -LiteralPath (Join-Path $Work 'workbook.ok') -PathType Leaf -ErrorAction Stop) -or
+            (Test-Path -LiteralPath (Join-Path $Work 'lab-delivery.json') -ErrorAction Stop)) {
+            throw 'Recovery trial requires completed effects and no terminal report.'
+        }
+        $originalBoot = [datetimeoffset]$Technical.completedOnBootUtc
+        if ([datetimeoffset]$Technical.bootUtc -ne $originalBoot -or [datetimeoffset]$ServerProof.bootUtc -ne $originalBoot) {
+            throw 'Recovery trial requires servers evidence and technical completion on the same initial boot.'
+        }
+        $currentBoot = [datetimeoffset]$Binding.bootUtc
+        $proofHash = (Get-FileHash -LiteralPath (Join-Path $Work 'post-reboot.ok') -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        $claimPath = Join-Path $Work 'recovery-trial.consumed.json'
+        $claim = Read-ArcBoxPrivateRecord $claimPath
+        if ($claim) {
+            if ($claim.schemaVersion -ne 1 -or $claim.consumed -isnot [bool] -or !$claim.consumed -or
+                $claim.runId -cne $Binding.runId -or $claim.attemptId -cne $Binding.attemptId -or $claim.release -cne $Binding.release -or
+                $claim.group -ine $target.group -or $claim.subscription -ine $target.subscription -or
+                $claim.machineHash -cne $target.machineHash -or $claim.technicalSha256 -cne $proofHash -or
+                !$claim.bootUtc -or [datetimeoffset]$claim.bootUtc -ne $originalBoot -or
+                $claim.nonce -cnotmatch '\A[a-f0-9]{32}\z') {
+                throw 'Recovery trial claim does not match the same machine, attempt, boot and effect.'
+            }
+            # The fence is never consumed by shutdown. Only a later boot with no fence may deliver.
+            if ($currentBoot -le $originalBoot -or (Test-ArcBoxRecoveryTrialBootFence $claim.nonce)) {
+                Write-ArcBoxJournal post-reboot WARNING 'Recovery trial already consumed. Delivery waits for a verified later boot.' -Durable
+                return $true
+            }
+        } elseif ($currentBoot -ne $originalBoot) {
+            throw 'Recovery trial was not claimed on the boot that completed provisioning.'
+        }
+        $serversHash = (Get-FileHash -LiteralPath (Join-Path $Work 'servers-proof.json') -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        $workbookHash = (Get-FileHash -LiteralPath (Join-Path $Work 'workbook.dispatch.json') -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        if ($claim) {
+            if ($claim.serversProofSha256 -isnot [string] -or $serversHash -cne $claim.serversProofSha256) {
+                throw 'Recovery trial servers-proof.json does not match the consumed claim.'
+            }
+            if ($claim.workbookDispatchSha256 -isnot [string] -or $workbookHash -cne $claim.workbookDispatchSha256) {
+                throw 'Recovery trial workbook.dispatch.json does not match the consumed claim.'
+            }
+            return $claim
+        }
+        $prefix = Seal-ArcBoxWitness -Witness $Witness -Mode 'before-claim'
+        $nonce = [guid]::NewGuid().ToString('N')
+        New-ArcBoxRebootWitness $nonce
+        $claim = [ordered]@{
+            schemaVersion=1; consumed=$true; runId=$Binding.runId; attemptId=$Binding.attemptId; release=$Binding.release
+            group=$target.group; subscription=$target.subscription; machineHash=$target.machineHash
+            bootUtc=$Technical.completedOnBootUtc; technicalSha256=$proofHash; serversProofSha256=$serversHash
+            workbookDispatchSha256=$workbookHash; nonce=$nonce; consumedUtc=[datetime]::UtcNow.ToString('o'); witnessB0=$prefix
+        }
+        Write-ArcBoxPrivateRecord $claimPath $claim
+        Write-ArcBoxJournal post-reboot WARNING 'Recovery trial consumed after durable technical completion; requesting one restart before delivery.' -Durable
+        Request-ArcBoxRecoveryTrialRestart $Binding
+        return $true
+    } catch {
+        $_.Exception.Data['ArcBoxRecoveryPending'] = $true
+        throw
+    }
+}
+
 $entryPhase = 'load-host-helper'
 $stopPhase = 'startup'
 $entryStarted = [datetime]::UtcNow.ToString('o')
@@ -86,6 +202,8 @@ $deliveryBinding = $null
 $deliveryFacts = @{}
 $serverProof = $null
 $serversDispatched = $false
+$witness = $null
+$original = $null
 try {
     . (Join-Path $PSScriptRoot 'ArcBox.Host.ps1')
     $entryPhase = 'load-machine-helper'
@@ -146,6 +264,16 @@ try {
     . $deliveryScript
     $deliveryBinding = @{runId=[Environment]::GetEnvironmentVariable('ArcBoxRunId','Machine'); attemptId=$attempt;
         release=$release; workerInstance=$worker.instance; bootUtc=$boot}
+    $witnessScript = Join-Path $work 'ArcBox.RecoveryWitness.ps1'
+    Assert-ArcBoxPrivateScript $witnessScript $pins['ArcBox.RecoveryWitness.ps1'].Sha256
+    . $witnessScript
+    $catalogPath = Join-Path $work 'ArcBox.RecoveryWitness.catalog.json'
+    Assert-ArcBoxPrivateScript $catalogPath $pins['ArcBox.RecoveryWitness.catalog.json'].Sha256
+    $catalog = Read-ArcBoxWitnessCatalog ([IO.File]::ReadAllBytes($catalogPath))
+    $trialTarget = Get-ArcBoxRecoveryTrialTarget $catalog $deliveryBinding.runId
+    if ($trialTarget.vmId -ine $admission.vmId) { throw 'Recovery witness VM does not match Bootstrap admission.' }
+    $witnessTuple = [ordered]@{vmId=$trialTarget.vmId;machineHash=$trialTarget.machineHash;run=$deliveryBinding.runId
+        attempt=$attempt;revision=$release;workbookDeployment="arcbox-workbook-$attempt";hostTask='\ArcBox-PostReboot'}
     $stopPhase = 'read-completion'
     $terminal = Read-ArcBoxTerminalLabDelivery $work $deliveryBinding
     $technicalPath = Join-Path $work 'post-reboot.ok'
@@ -169,6 +297,7 @@ try {
         return
     }
     $recovered = $serversDone
+    if ($recovered -and !$technical) { throw 'Recovery witness continuation requires bound technical completion.' }
     if (!$recovered -and !$serversInterrupted) {
         $stopPhase = 'hyperv-transition'
         Write-ArcBoxJournal artifacts INFO 'Loading the PowerShell 7 lab profile.' -Owner 'PSProfile.ps1'
@@ -251,7 +380,7 @@ try {
         $workbookProgress.invoked = $true
         try {
             Invoke-ArcBoxLoggedScript 'MonitorWorkbookLogonScript.ps1' 'Workbook setup' {
-                & $workbookScript
+                & $workbookScript -Witness $witness
             }
         } catch {
             $workbookProgress.failure = $_
@@ -295,6 +424,7 @@ try {
                 Get-ArcBoxDeliveryRecoveryFacts $work $technical $credential $pins $observeWorkbook $deliveryFacts
             } else {
                 Invoke-ArcBoxLoggedScript 'ArcServersLogonScript.ps1' 'Nested guest setup' {
+                    Write-ArcBoxWitnessAttempt -Witness $witness -Site 'servers-caller'
                     & $privateScript -SqlHelperPath $sqlHelper -SqlHelperSha256 $pins['testDefenderForSQL.ps1'].Sha256 `
                         -WindowsCredential $credential -PrepareWorkbook $prepareWorkbook -DeliveryFacts $deliveryFacts
                 }
@@ -332,6 +462,7 @@ try {
         Stop-ArcBoxHostStep servers-intent-without-proof 'Servers intent has no bound terminal proof. Do not replay servers.'
     }
     if (!$recovered) {
+        $witness = Open-ArcBoxWitness $work -Role 'opening' -Tuple $witnessTuple -MeasuredBoot ([datetimeoffset]$boot) -Sites $catalog.sites
         Write-ArcBoxPrivateRecord $serversIntentPath $deliveryBinding
         Write-ArcBoxHostEvent servers start
         $serversDispatched = $true
@@ -365,8 +496,13 @@ try {
         Write-ArcBoxPrivateRecord $technicalPath $technical
         Write-ArcBoxHostEvent post-reboot ok
     }
+    $stopPhase = 'recovery-trial'
+    $boundClaim = Invoke-ArcBoxRecoveryTrialGate $work $deliveryBinding $technical $serverProof $trialTarget $witness
+    if ($boundClaim -eq $true) { return }
     $stopPhase = 'verify-delivery'
     if ($recovered) {
+        $witness = Open-ArcBoxWitness $work -Role 'continuation' -Tuple $witnessTuple -MeasuredBoot ([datetimeoffset]$boot) `
+            -Sites $catalog.sites -ClaimPrefix $boundClaim.witnessB0
         Write-ArcBoxJournal post-reboot INFO 'Re-observing factory checks on the current boot; historical technical completion keeps its original time.' `
             -Detail @{technicalBoot=$technical.bootUtc;technicalCompletedUtc=$technical.completedUtc;observationBoot=$boot} -DetailedOnly -Durable
         & $serverAction
@@ -403,17 +539,29 @@ try {
     }
     throw
 } finally {
-    if (!$entryPhase) {
-        try { Invoke-ArcBoxDevLiveFlush }
-        catch { Write-Warning 'The worker could not flush optional Live evidence.' -WarningAction Continue }
-    }
-    if ($lock) { $lock.Dispose() }
-    if ($transcribing) {
-        try {
-            if (!$entryPhase) { Write-ArcBoxJournal post-reboot INFO 'End of observed SYSTEM worker activity.' -WorkshopRecap }
-            Stop-Transcript | Out-Null
+    try {
+        if ($witness -and $witness.role -ceq 'continuation') {
+            Seal-ArcBoxWitness -Witness $witness -Mode 'exit'
         }
-        catch { Write-Warning 'The SYSTEM worker could not close its transcript; check the administrator journals.' -WarningAction Continue }
+    } catch {
+        if (!$original) { throw }
+        Write-Warning 'Continuation witness exit seal was not persisted; preserve the original worker failure.' -WarningAction Continue
+    } finally {
+        try { if ($witness) { $witness.stream.Dispose() } }
+        finally {
+            if (!$entryPhase) {
+                try { Invoke-ArcBoxDevLiveFlush }
+                catch { Write-Warning 'The worker could not flush optional Live evidence.' -WarningAction Continue }
+            }
+            if ($lock) { $lock.Dispose() }
+            if ($transcribing) {
+                try {
+                    if (!$entryPhase) { Write-ArcBoxJournal post-reboot INFO 'End of observed SYSTEM worker activity.' -WorkshopRecap }
+                    Stop-Transcript | Out-Null
+                }
+                catch { Write-Warning 'The SYSTEM worker could not close its transcript; check the administrator journals.' -WarningAction Continue }
+            }
+        }
     }
 }
 

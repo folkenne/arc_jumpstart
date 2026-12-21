@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "target": {
+    "runId": "92b8f2bcfb54402081b96bdb846f9aaf",
+    "subscription": "4c07e0c7-f615-4d26-94fc-eb7a15dce752",
+    "group": "rg-arcbox-itpro-r0032",
+    "region": "swedencentral"
+  },
+  "artifacts": {
+    "ArcBoxPostReboot.ps1": "f7c379d6c327276a4749455dd5de607970be4d23a9f2497269050c0258d73a4d",
+    "MonitorWorkbookLogonScript.ps1": "4963dd8c22837db61271ebafcdddfd923fd76f834d35913ddc75ac9361e4d393",
+    "ArcBox.RecoveryWitness.ps1": "f0839338ca7e367ca805c243e8274e84fac7b9024831d002b1090661314f78f4"
+  },
+  "anchors": {
+    "servers-caller": {
+      "leaf": "ArcBoxPostReboot.ps1",
+      "effect": "privateScript",
+      "effectLine": 428,
+      "target": "nested-servers"
+    },
+    "workbook-submit": {
+      "leaf": "MonitorWorkbookLogonScript.ps1",
+      "effect": "group-deployment-create",
+      "effectLine": 110,
+      "target": "workbookDeployment"
+    }
+  },
+  "sites": {
+    "servers-caller": "14f8515b7de2513cb074c913556db759c0a390977c28fb7992805faed3ff2abc",
+    "workbook-submit": "32ca78623c513cf8e44f397eeca221f757daa78fe6279c3a258210fc741142a8"
+  }
+}
