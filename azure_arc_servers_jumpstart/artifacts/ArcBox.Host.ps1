@@ -135,7 +135,7 @@ $script:ArcBoxHostReasons = @{
     'disk-drift' = 'The disk or drive ownership changed. Inspect it before retrying.'
     'disk-write' = 'Inspect partial disk state before any recovery or retry.'
     'ps-existing' = 'Inspect the existing PowerShell executable before replacing it.'
-    'ps-download' = 'Check access to the PowerShell and ArcBox release assets.'
+    'ps-download' = 'Check the Microsoft download, then the ArcBox reader identity and its Blob access.'
     'ps-signature' = 'Check the MSI publisher and the client certificate trust chain.'
     'ps-install' = 'Inspect the local MSI error and Windows Installer events.'
     'ps-restart' = 'An unexpected MSI reboot occurred. Check the client boot state.'
@@ -2081,6 +2081,8 @@ function Get-ArcBoxPowerShellRelease {
     @{
         minimumVersion = [version]'7.5.0'
         installVersion = '7.6.11'
+        lkgRoot = 'https://starcboxlkg4c07e0c7f615.blob.core.windows.net/arcbox-lkg/powershell'
+        lkgIdentity = '/subscriptions/4c07e0c7-f615-4d26-94fc-eb7a15dce752/resourceGroups/rg-arcbox-infra/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-arcbox-lkg-reader'
         installerSha256 = '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87'
     }
 }
@@ -2241,14 +2243,26 @@ function Install-ArcBoxPowerShell {
                 if ($errorType -notin 'WebException','HttpRequestException','HttpResponseException','TaskCanceledException','TimeoutException') { throw }
                 if (Test-Path -LiteralPath $msi) { Remove-Item -LiteralPath $msi -Force -ErrorAction Stop }
                 $download.source = 'ArcBox-LKG'
+                $download.provider = 'AzureBlob'
                 $download.primaryError = $errorType
                 $download.state = 'NotInstalledByThisAttempt'
                 if ($_.Exception -is [Net.WebException]) { $download.primaryError = [string]$_.Exception.Status }
                 $op.source = $download.source
+                $op.provider = $download.provider
                 $op.primaryError = $download.primaryError
                 $op.state = $download.state
                 Write-ArcBoxJournal powershell WARNING 'Microsoft download failed. Trying the ArcBox LKG once.' -Detail $download.Clone() -Milestone
-                Invoke-WebRequest @request -Uri "https://github.com/folkenne/arc_jumpstart/releases/download/arcbox-lkg-powershell-$version/$package"
+                # Select only the reader identity. Never send the bearer token through a redirect.
+                $reader = [Uri]::EscapeDataString($release.lkgIdentity)
+                $auth = Read-ArcBoxMetadataJson -Path "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F&msi_res_id=$reader"
+                if (!$auth.access_token) { throw 'No token for the ArcBox LKG reader.' }
+                $headers = @{ Authorization = "Bearer $($auth.access_token)"; 'x-ms-version' = '2023-11-03'; 'x-ms-date' = [datetime]::UtcNow.ToString('R') }
+                try {
+                    Invoke-WebRequest @request -Uri "$($release.lkgRoot)/$version/$package" -Headers $headers -MaximumRedirection 0
+                } finally {
+                    $headers.Remove('Authorization')
+                    $auth = $null
+                }
             }
             $op.source = $download.source
         } -Version $version
