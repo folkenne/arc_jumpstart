@@ -11,7 +11,9 @@ if ($run -cnotmatch '\A[a-f0-9]{32}\z' -or
     throw 'Performance collection must use the current attempt in its protected installation directory.'
 }
 . (Join-Path $PSScriptRoot 'ArcBox.Host.ps1')
-$boot = Get-ArcBoxBootTime
+# Reuse the same Win32_OperatingSystem read as Get-ArcBoxBootTime.
+$os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+$boot = $os.LastBootUpTime.ToUniversalTime().ToString('o')
 $release = ([Environment]::GetEnvironmentVariable('templateBaseUrl','Machine') -split '/')[5]
 Start-ArcBoxJournal -ScriptName 'Measure-ArcBoxHost.ps1' -Boot $boot -Release $release
 $deadline = [datetimeoffset]::ParseExact(
@@ -48,6 +50,7 @@ $hostCounters = [ordered]@{
     pageReadsPerSec = @('Memory','Page Reads/sec','')
     pagesInPerSec = @('Memory','Pages Input/sec','')
     pageFilePct = @('Paging File','% Usage','_Total')
+    cQueueLength = @('LogicalDisk','Current Disk Queue Length','C:')
     cReadsPerSec = @('LogicalDisk','Disk Reads/sec','C:')
     cWritesPerSec = @('LogicalDisk','Disk Writes/sec','C:')
     cReadBytesPerSec = @('LogicalDisk','Disk Read Bytes/sec','C:')
@@ -56,6 +59,7 @@ $hostCounters = [ordered]@{
     cWriteMs = @('LogicalDisk','Avg. Disk sec/Write','C:')
 }
 $diskCounters = [ordered]@{
+    fQueueLength = @('LogicalDisk','Current Disk Queue Length','F:')
     fReadsPerSec = @('LogicalDisk','Disk Reads/sec','F:')
     fWritesPerSec = @('LogicalDisk','Disk Writes/sec','F:')
     fReadBytesPerSec = @('LogicalDisk','Disk Read Bytes/sec','F:')
@@ -138,8 +142,11 @@ $labNicNotice = $guestMemoryNotice = $false
 $guestNames = @('ArcBox-Win2K25','ArcBox-Win2K22','ArcBox-SQL','ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy')
 $guestSampleAt = 0
 $physicalRamBytes = $null
+$logicalCpu = $null
 try {
-    $capacity = (Get-CimInstance Win32_ComputerSystem -Property TotalPhysicalMemory -ErrorAction Stop).TotalPhysicalMemory
+    $computer = Get-CimInstance Win32_ComputerSystem -Property TotalPhysicalMemory,NumberOfLogicalProcessors -ErrorAction Stop
+    $capacity = $computer.TotalPhysicalMemory
+    if ($computer.NumberOfLogicalProcessors -gt 0) { $logicalCpu = [int]$computer.NumberOfLogicalProcessors }
     if ($capacity -gt 0) { $physicalRamBytes = [long]$capacity }
 } catch {
     Write-ArcBoxJournal performance WARNING 'Host RAM capacity is unavailable; retain the memory measurements without a percentage.'
@@ -153,6 +160,14 @@ try {
         if ($row.cReadsPerSec -eq 0) { $row.cReadMs = $null }
         if ($row.cWritesPerSec -eq 0) { $row.cWriteMs = $null }
         $row.physicalRamBytes = $physicalRamBytes
+        # A compact inventory on the first sample of each boot, never a deployment check.
+        if ($tick -eq 0) {
+            $row.host = @{osEdition=[string]$os.Caption; osBuild=[string]$os.BuildNumber; vCpu=$logicalCpu}
+            try {
+                $ubr = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'UBR', $null)
+                if ($ubr -is [int] -and $ubr -ge 0 -and $os.BuildNumber) { $row.host.osBuild = "$($os.BuildNumber).$ubr" }
+            } catch { Write-Verbose 'Windows update build revision unavailable.' }
+        }
         $row.netRxBytesPerSec = $null
         $row.netTxBytesPerSec = $null
         $row.netSeries = $null
