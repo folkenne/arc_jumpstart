@@ -274,12 +274,15 @@ try {
     Write-ArcBoxHostEvent post-reboot ok
     Write-ArcBoxJournal post-reboot INFO 'SYSTEM completion marker written for this attempt and boot. The six-guest handoff still requires independent verification.'
     $deliveryFacts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
-    try {
-        Get-ArcBoxDeliveryClientFacts $deliveryFacts
-        Complete-ArcBoxLabDelivery $work $deliveryBinding $deliveryFacts 'succeeded'
-    } catch {
+    try { Get-ArcBoxDeliveryClientFacts $deliveryFacts }
+    catch {
+        Write-ArcBoxJournal post-reboot WARNING 'Client observations are incomplete. Missing checks cannot attest delivery.' `
+            -Operation 'Collect factory checks' -Failure $_ -Milestone
+    }
+    try { Complete-ArcBoxLabDelivery $work $deliveryBinding $deliveryFacts 'succeeded' }
+    catch {
         Write-ArcBoxJournal post-reboot ERROR 'Lab delivery report unavailable. Do not infer readiness from the SYSTEM completion marker.' `
-            -Operation 'Lab delivery report' -Failure $_ -Durable
+            -Operation 'Lab delivery report' -Failure $_ -Milestone
     }
 } catch {
     if ($entryPhase) {

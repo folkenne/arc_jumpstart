@@ -179,9 +179,9 @@ if ($options.performance) {
 $stage = 'artifacts'
 $privateScript = Get-ArcBoxPrivateScriptPath -Attempt $attempt
 $fallback = 'artifact-download'
-function Save-ArcBoxBootstrapArtifact([string]$RelativePath,[string]$Destination) {
-    Invoke-ArcBoxOperation artifacts 'Download artifact' $RelativePath {
-        Invoke-WebRequest ($templateBaseUrl + "artifacts/$RelativePath") -OutFile $Destination
+function Save-ArcBoxBootstrapArtifact([string]$RelativePath,[string]$Destination,[switch]$Optional) {
+    Invoke-ArcBoxOperation artifacts 'Download artifact' $RelativePath -Optional:$Optional -Command {
+        Invoke-WebRequest ($templateBaseUrl + "artifacts/$RelativePath") -OutFile $Destination -ErrorAction Stop
     }
 }
 Save-ArcBoxBootstrapArtifact 'ArcBox.Machine.ps1' (Join-Path $work 'ArcBox.Machine.ps1')
@@ -330,32 +330,34 @@ Write-Header "Fetching GitHub Artifacts"
 
 # All flavors
 Write-Host "Fetching Artifacts for All Flavors"
-Invoke-ArcBoxOperation artifacts 'Download lab wallpaper' 'arcbox_wallpaper_dark.png' {
-    Invoke-WebRequest 'https://raw.githubusercontent.com/azure/arc_jumpstart_docs/main/img/wallpaper/arcbox_wallpaper_dark.png' -OutFile $Env:ArcBoxDir\wallpaper.png
+$wallpaperReady = Invoke-ArcBoxOperation artifacts 'Download lab wallpaper' 'arcbox_wallpaper_dark.png' -Optional -Command {
+    Invoke-WebRequest 'https://raw.githubusercontent.com/azure/arc_jumpstart_docs/main/img/wallpaper/arcbox_wallpaper_dark.png' -OutFile $Env:ArcBoxDir\wallpaper.png -ErrorAction Stop
+    $true
 }
 $testsDir = Join-Path $Env:ArcBoxDir 'Tests'
-try {
-    Invoke-ArcBoxOperation artifacts 'Prepare the lab desktop assets' 'ArcBox-Client' {
-        $statusDir = Join-Path $Env:ArcBoxDir 'Status'
-        foreach ($directory in $testsDir,$statusDir) {
-            New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
-            Protect-ArcBoxDirectory -Path $directory -LabRead
-        }
-        Set-Content -LiteralPath (Join-Path $statusDir 'DeploymentStatus.txt') -Encoding ASCII -ErrorAction Stop `
-            -Value 'LevelUp desktop tests: not run. This does not indicate that the workshop is ready.'
+$desktopReady = Invoke-ArcBoxOperation artifacts 'Prepare the lab desktop assets' 'ArcBox-Client' -Optional -Command {
+    $statusDir = Join-Path $Env:ArcBoxDir 'Status'
+    foreach ($directory in $testsDir,$statusDir) {
+        New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        Protect-ArcBoxDirectory -Path $directory -LabRead
+    }
+    Set-Content -LiteralPath (Join-Path $statusDir 'DeploymentStatus.txt') -Encoding ASCII -ErrorAction Stop `
+        -Value 'LevelUp desktop snapshot: not observed. This does not indicate that the workshop is ready.'
+    foreach ($name in 'arcbox-tests-succeeded.txt','arcbox-tests-failed.txt') {
+        Set-Content -LiteralPath (Join-Path $testsDir $name) -Value 'Not observed' -Encoding ASCII -ErrorAction Stop
+    }
+    $true
+}
+if ($wallpaperReady -eq $true) {
+    Invoke-ArcBoxOperation artifacts 'Convert lab wallpaper' 'ArcBox-Client' -Optional -Command {
         Add-Type -AssemblyName System.Drawing -ErrorAction Stop
         $wallpaper = [Drawing.Image]::FromFile((Join-Path $Env:ArcBoxDir 'wallpaper.png'))
         try { $wallpaper.Save((Join-Path $Env:ArcBoxDir 'wallpaper.bmp'), [Drawing.Imaging.ImageFormat]::Bmp) }
         finally { $wallpaper.Dispose() }
-        Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo.bgi' (Join-Path $testsDir 'arcbox-bginfo.bgi')
-        Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo-levelup.bgi' (Join-Path $testsDir 'arcbox-bginfo-levelup.bgi')
-        Save-ArcBoxBootstrapArtifact 'tests/arcbox-desktop.tests.ps1' (Join-Path $testsDir 'arcbox-desktop.tests.ps1')
-        foreach ($name in 'arcbox-tests-succeeded.txt','arcbox-tests-failed.txt') {
-            Set-Content -LiteralPath (Join-Path $testsDir $name) -Value 'Not run' -Encoding ASCII -ErrorAction Stop
-        }
     }
-} catch {
-    Write-ArcBoxJournal artifacts WARNING 'Desktop assets did not finish preparing. Unattended provisioning continues.' -Failure $_ -Milestone
+}
+if ($desktopReady -eq $true) {
+    Save-ArcBoxBootstrapArtifact 'tests/arcbox-bginfo-levelup.bgi' (Join-Path $testsDir 'arcbox-bginfo-levelup.bgi') -Optional
 }
 Save-ArcBoxBootstrapArtifact 'MonitorWorkbookLogonScript.ps1' (Join-Path $work 'MonitorWorkbookLogonScript.ps1')
 Save-ArcBoxBootstrapArtifact 'mgmtMonitorWorkbook.parameters.json' "$Env:ArcBoxDir\mgmtMonitorWorkbook.parameters.json"
@@ -541,11 +543,11 @@ try {
     }
 }
 '@
-$desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
-$desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload"
-Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' {
+Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' -Optional -Command {
+    $desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
+    $desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload" -ErrorAction Stop
     $signIn = New-ScheduledTaskTrigger -AtLogOn -User $labUser
-    # A finite second trigger catches the arrival of BGInfo and test results in an already-open session.
+    # A finite second trigger refreshes the overlay after the worker records its observations.
     $refresh = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
         -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 5)
     Register-ScheduledTask -TaskName 'ArcBox-Presentation' -TaskPath '\' `
@@ -554,7 +556,6 @@ Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presen
         -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)) `
         -ErrorAction Stop | Out-Null
 }
-Write-ArcBoxJournal tasks INFO 'Student presentation task registered. It has not run; it waits for student sign-in and is not part of unattended readiness.'
 try {
     $student07 = Join-Path $Env:ArcBoxDir 'Student07'
     $null = New-Item -Path $student07 -ItemType Directory -ErrorAction Stop

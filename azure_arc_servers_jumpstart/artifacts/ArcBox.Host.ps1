@@ -437,14 +437,16 @@ function Write-ArcBoxJournal {
         $summary = if ($Failure) { " Error type: $($Failure.Exception.GetType().FullName)." } else { '' }
         Write-Warning "Workshop journal write failed ($($failed -join ', ')) | Event $id | $Owner [$Stage/$Severity]. $Headline$summary Check task or extension output and surviving local logs." -WarningAction Continue
         if ($Durable -and @($failed | Where-Object { $_ -ne 'scripts\WorkshopDeployment.admin.log' }).Count) {
-            throw 'Required Bootstrap operation record could not be persisted.'
+            $journalError = [InvalidOperationException]::new('Required Bootstrap operation record could not be persisted.')
+            $journalError.Data['ArcBoxDurableJournalFailure'] = $true
+            throw $journalError
         }
     }
 }
 
 function ConvertTo-ArcBoxOperationError {
     param([string]$Original)
-    $package = '(?:Az(?:\.[A-Za-z][A-Za-z0-9]{0,30})?|Microsoft\.PowerShell\.(?:PSResourceGet|SecretManagement)|Azure\.Arc\.Jumpstart\.Common|Pester)'
+    $package = '(?:Az(?:\.[A-Za-z][A-Za-z0-9]{0,30})?|Microsoft\.PowerShell\.(?:PSResourceGet|SecretManagement)|Azure\.Arc\.Jumpstart\.Common)'
     $patterns = @(
         ('(?ix)\A(?:Package|Resource)\s+[''"](?<package>{0})[''"]\s+(?:was|could)\s+not\s+(?:be\s+)?found(?:\s+in\s+repository\s+[''"]PSGallery[''"])?(?:;\s+missing\s+dependency\s+[''"](?<dependency>{0})[''"])?\.?\z' -f $package),
         ('(?ix)\AThe\s+specified\s+module\s+[''"](?<dependency>{0})[''"]\s+was\s+not\s+loaded\s+because\s+no\s+valid\s+module\s+file\s+was\s+found\s+in\s+any\s+module\s+directory\.\z' -f $package),
@@ -594,12 +596,19 @@ function Complete-ArcBoxOperation {
 
 function Invoke-ArcBoxOperation {
     param([string]$Stage,[string]$Action,[string]$Target,[scriptblock]$Command,[string]$Version,[string]$Repository,[switch]$DetailedOnly,
-        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId)
+        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId,[switch]$Optional)
     $parent = if ($ParentOperationId) { @{ParentOperationId=$ParentOperationId} } else { @{} }
     $op = Start-ArcBoxOperation $Stage $Action $Target $Version $Repository -DetailedOnly:$DetailedOnly @parent
     try { & $Command }
     catch {
         $failure = $_
+        $cause = $failure.Exception.GetBaseException()
+        if ($Optional -and !$failure.Exception.Data['ArcBoxDurableJournalFailure'] -and !$cause.Data['ArcBoxDurableJournalFailure']) {
+            Write-ArcBoxJournal $Stage WARNING "$Action failed for $Target; provisioning continues." -Operation $Action `
+                -Failure $failure -Milestone -Durable -LabImpact 'This optional operation does not block delivery.' `
+                -Detail @{operationId=$op.operationId; target=$Target; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult}
+            return
+        }
         try { Complete-ArcBoxOperation $Stage $op -Failure $failure }
         catch { Write-Warning 'Operation failed, but its result record could not be persisted. Use the durable start as the last attempted action.' }
         throw $failure
@@ -1476,8 +1485,11 @@ function Send-ArcBoxDevLiveBlob($Live, [string]$Name, [byte[]]$Bytes, [string]$T
     finally { $headers.Remove('Authorization') }
 }
 
-function Write-ArcBoxDevLiveBytes([string]$Path, [byte[]]$Bytes) {
-    if (Test-Path -LiteralPath $Path) { return }
+function Write-ArcBoxDevLiveBytes([string]$Path, [byte[]]$Bytes, [switch]$RequireNew) {
+    if (Test-Path -LiteralPath $Path) {
+        if ($RequireNew) { throw 'A final local Live record already exists.' }
+        return
+    }
     $partial = "$Path.partial"
     if ((Test-Path -LiteralPath $partial) -and
         ((Get-Item -LiteralPath $partial -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {

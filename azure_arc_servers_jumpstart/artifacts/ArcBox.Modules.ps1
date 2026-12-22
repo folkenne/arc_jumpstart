@@ -3,7 +3,7 @@ function Read-ArcBoxModuleLock {
     $lock = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -ErrorAction Stop
     $validName = '\A[A-Za-z][A-Za-z0-9_-]{0,45}(?:\.[A-Za-z][A-Za-z0-9_-]{0,35}){0,4}\z'
     $validVersion = '\A[0-9]+(?:\.[0-9]+){1,3}\z'
-    $roots = @('Az','Az.ConnectedMachine','Microsoft.PowerShell.SecretManagement','Azure.Arc.Jumpstart.Common','Pester','Microsoft.PowerShell.PSResourceGet')
+    $roots = @('Az','Az.ConnectedMachine','Microsoft.PowerShell.SecretManagement','Azure.Arc.Jumpstart.Common','Microsoft.PowerShell.PSResourceGet')
     if ($lock.schema -ne 1 -or $lock.repository -cne 'PSGallery' -or $lock.uri -cne 'https://www.powershellgallery.com/api/v2' -or
         @($lock.roots.PSObject.Properties).Count -ne $roots.Count -or
         !$lock.packages -or @($lock.packages).Count -gt 200) { throw 'The module lock is invalid' }

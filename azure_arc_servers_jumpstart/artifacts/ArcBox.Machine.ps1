@@ -10,21 +10,27 @@ $script:ArcBoxPackageSpecs = [ordered]@{
     'Microsoft.WindowsTerminal' = @('zip', 'ProgramFiles\ArcBox Windows Terminal\WindowsTerminal.exe')
 }
 
+$script:ArcBoxOptionalPackages = 'PuTTY.PuTTY','Microsoft.WindowsTerminal','Microsoft.Sysinternals.BGInfo'
+
+function Test-ArcBoxMachinePackagePin([string]$Id, $Pin) {
+    $kind = $script:ArcBoxPackageSpecs[$Id][0]
+    return ($null -ne $Pin -and $Pin.uri -is [string] -and $Pin.sha256 -is [string] -and $Pin.installedSha256 -is [string] -and
+        $Pin.uri -cmatch ('\Ahttps://[a-zA-Z0-9][a-zA-Z0-9.-]*/[a-zA-Z0-9_./%+~-]+\.' + $kind + '\z') -and
+        $Pin.sha256 -cmatch '\A[a-f0-9]{64}\z' -and $Pin.installedSha256 -cmatch '\A[a-f0-9]{64}\z' -and
+        ($Id -cne 'PuTTY.PuTTY' -or $Pin.sha256 -ceq $Pin.installedSha256))
+}
+
 # ITPro uses machine packages, not App Installer's per-user alias on Server 2022.
 function Assert-ArcBoxMachinePackages {
     param($Packages)
     $names = @($Packages.PSObject.Properties.Name)
-    if ($null -eq $Packages -or $names.Count -ne $script:ArcBoxPackageSpecs.Count -or
+    if ($Packages -isnot [pscustomobject] -or
         @($names | Where-Object { $_ -cnotin $script:ArcBoxPackageSpecs.Keys }).Count) {
-        Stop-ArcBoxHostStep winget-setup 'Supply the full reviewed machine installer set.'
+        Stop-ArcBoxHostStep winget-setup 'Supply the reviewed machine installer set without unknown packages.'
     }
     foreach ($id in $script:ArcBoxPackageSpecs.Keys) {
-        $pin = $Packages.PSObject.Properties[$id].Value
-        $kind = $script:ArcBoxPackageSpecs[$id][0]
-        if ($pin.uri -cnotmatch ('\Ahttps://[a-zA-Z0-9][a-zA-Z0-9.-]*/[a-zA-Z0-9_./%+~-]+\.' + $kind + '\z') -or
-            $pin.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
-            $pin.installedSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
-            ($id -ceq 'PuTTY.PuTTY' -and $pin.sha256 -cne $pin.installedSha256)) {
+        if ($id -cnotin $script:ArcBoxOptionalPackages -and
+            !(Test-ArcBoxMachinePackagePin $id $Packages.PSObject.Properties[$id].Value)) {
             Stop-ArcBoxHostStep winget-setup "Missing or invalid installer pin for $id."
         }
     }
@@ -134,6 +140,9 @@ function Get-ArcBoxDesktopToolFiles {
 
 function Set-ArcBoxDesktopToolShortcut {
     param([string]$Display,[string]$Expected)
+    if (-not (Test-Path -LiteralPath $Expected -PathType Leaf -ErrorAction Stop)) {
+        Stop-ArcBoxHostStep winget-setup "Executable unavailable for the $Display shortcut."
+    }
     $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)
     if (-not $programs -or -not (Test-Path -LiteralPath $programs -PathType Container)) {
         Stop-ArcBoxHostStep winget-setup 'The shared Start menu could not be located.'
@@ -204,7 +213,10 @@ function Install-ArcBoxDesktopTool {
 
 function Install-ArcBoxMachinePackage {
     param([string]$Id, $Pin, [string]$Work)
-    Invoke-ArcBoxOperation packages 'Prepare machine software' $Id -DetailedOnly -Command {
+    Invoke-ArcBoxOperation packages 'Prepare machine software' $Id -DetailedOnly -Optional:($Id -cin $script:ArcBoxOptionalPackages) -Command {
+        if (!(Test-ArcBoxMachinePackagePin $Id $Pin)) {
+            Stop-ArcBoxHostStep winget-setup "Missing or invalid installer pin for $Id; no download or installation was attempted."
+        }
         $packageClock = [Diagnostics.Stopwatch]::StartNew()
         $kind, $relative = $script:ArcBoxPackageSpecs[$id]
         $base, $leaf = $relative -split '\\', 2

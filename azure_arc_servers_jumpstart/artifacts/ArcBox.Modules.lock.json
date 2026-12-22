@@ -7,7 +7,6 @@
     "Az.ConnectedMachine": "1.2.0",
     "Microsoft.PowerShell.SecretManagement": "1.1.2",
     "Azure.Arc.Jumpstart.Common": "1.0.8",
-    "Pester": "6.2.0",
     "Microsoft.PowerShell.PSResourceGet": "1.3.1"
   },
   "packages": [
@@ -1697,13 +1696,6 @@
       "version": "1.1.2",
       "sha512": "63505381d23f638f2960bc197491667f33e8c9219b5110b72c3e9480910c77f4b74a18de634ba4ac7e016a274792ea03a978b3ee05aeae8f38b646ad005ea361",
       "bytes": 84356,
-      "dependencies": []
-    },
-    {
-      "name": "Pester",
-      "version": "6.2.0",
-      "sha512": "bbd9e5f171b6b8cbfce9cd5f4183ac9ca71fb3c69c1964d6ba1c728c89b40ea2ddab9bd1feaf5dccfaab35fd2b677ea0cd7705df20acd241f9dc58d0f9fb13e8",
-      "bytes": 465109,
       "dependencies": []
     }
   ]

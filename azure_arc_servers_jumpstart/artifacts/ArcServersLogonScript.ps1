@@ -454,7 +454,8 @@ foreach ($guest in @(
     }
 }
 
-$proxyActiveFor07 = $false
+# The completion callback runs in a child scope; both consumers need its baseline observation.
+$proxy07 = @{ baselineActive = $false }
 # Load the baseline allowlist; the student still adds the Gateway URL and restarts Squid.
 function Complete-ArcBoxProxySetup {
     param($ProxySessions)
@@ -610,15 +611,21 @@ function Complete-ArcBoxGuestArcJob {
 
 function Start-ArcBoxUbuntuMaintenance {
     param([string]$Name,$Session)
+    $queueInitial = $Name -ceq $Ubuntu02vmName
     $operation = Start-ArcBoxOperation packages 'Configure Ubuntu maintenance' $Name -DetailedOnly
     try {
-        $job = Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ScriptBlock {
-            $PSNativeCommandUseErrorActionPreference = $true
+        $job = Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ArgumentList $queueInitial -ScriptBlock {
+            param([bool]$Queue)
+            $PSNativeCommandUseErrorActionPreference = $false
             & sudo -n /usr/bin/python3 -I -B /var/lib/arcbox-provisioning/arcbox_apt.py `
                 configure-maintenance /var/lib/arcbox-provisioning
-            & sudo -n /usr/bin/systemctl start arcbox-maintenance.service
+            if ($LASTEXITCODE -ne 0) { throw "Ubuntu maintenance configuration failed (exit $LASTEXITCODE)." }
+            if ($Queue) {
+                & sudo -n /usr/bin/systemctl --no-block start arcbox-maintenance.service
+                if ($LASTEXITCODE -ne 0) { throw "Ubuntu maintenance request failed (exit $LASTEXITCODE)." }
+            }
         }
-        $pendingGuests[$Name] = @{Phase='maintenance'; Job=$job; Operation=$operation}
+        $pendingGuests[$Name] = @{Phase='maintenance'; Job=$job; Operation=$operation; QueueInitial=$queueInitial}
     } catch {
         Complete-ArcBoxOperation packages $operation -Failure $_ -ContinueOnFailure
     }
@@ -723,7 +730,7 @@ Receive-ArcBoxGuestBranches $pendingGuests {
                 Complete-ArcBoxGuestLabPackage $Branch
                 if ($Name -ceq $ProxyvmName) {
                     Complete-ArcBoxProxySetup $session
-                    $proxyActiveFor07 = $true
+                    $proxy07.baselineActive = $true
                 } else {
                     Complete-ArcBoxUbuntuSetup $Name $session
                 }
@@ -755,6 +762,10 @@ Receive-ArcBoxGuestBranches $pendingGuests {
                 break
             }
             Complete-ArcBoxOperation packages $Branch.Operation -DetailedOnly
+            if ($Branch.QueueInitial) {
+                Write-ArcBoxJournal packages INFO "${Name}: initial Ubuntu maintenance requested; completion not verified." `
+                    -Operation 'Queue Ubuntu maintenance' -Detail @{target=$Name; outcome='requested'} -DetailedOnly
+            }
         }
         default { throw 'Unexpected guest job phase.' }
     }
@@ -765,30 +776,30 @@ if ($packageFailures.ContainsKey($Ubuntu01vmName)) {
         -Failure $packageFailures[$Ubuntu01vmName] -Detail @{target=$Ubuntu01vmName; outcome='not-reached'} -Milestone -Durable
 }
 
+$expectedGuests = $Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName
+$guestStates = @{}
+try {
+    Get-VM -Name $expectedGuests -ErrorAction Stop | ForEach-Object { $guestStates[$_.Name] = [string]$_.State }
+} catch {
+    Write-ArcBoxJournal servers WARNING 'Nested VM inventory is incomplete; missing observations are not credited.' -Failure $_ -Milestone
+}
+$missingGuests = @($expectedGuests | Where-Object { !$guestStates.ContainsKey($_) }).Count
+$stoppedGuests = @($expectedGuests | Where-Object { $guestStates.ContainsKey($_) -and $guestStates[$_] -cne 'Running' }).Count
+$expectedArc = $Win2k25vmName,$Ubuntu01vmName
+$connected = @($expectedArc | Where-Object { $arcConnected.ContainsKey($_) }).Count
 try {
     $tests = Join-Path $Env:ArcBoxDir 'Tests'
-    $guestStates = @{}
-    foreach ($vm in Get-VM -Name @($Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName)) {
-        $guestStates[$vm.Name] = [string]$vm.State
-    }
-    $arcStates = @{}
-    foreach ($vmName in $Win2k25vmName,$Ubuntu01vmName) {
-        $arcStates[$vmName] = $arcConnected.ContainsKey($vmName)
-    }
-    $pester = Join-Path $env:ProgramFiles 'PowerShell\Modules\Pester\6.2.0\Pester.psd1'
-    Import-Module -Name $pester -ErrorAction Stop
-    $checks = New-PesterContainer -Path (Join-Path $tests 'arcbox-desktop.tests.ps1') `
-        -Data @{ GuestStates=$guestStates; ArcStates=$arcStates } -ErrorAction Stop
-    $result = Invoke-Pester -Container $checks -Output None -PassThru
-    if (($result.PSObject.Properties['FailedBlocksCount'] -and $result.FailedBlocksCount -gt 0) -or
-        $result.PassedCount + $result.FailedCount -ne 8) { throw 'LevelUp desktop test results are incomplete.' }
+    $running = $expectedGuests.Count - $missingGuests - $stoppedGuests
+    $observedOk = $running + $connected
+    $notObserved = $missingGuests + $expectedArc.Count - $connected
+    # The existing BGInfo profile still reads these two filenames.
     $readback = [ordered]@{
-        (Join-Path $tests 'arcbox-tests-succeeded.txt') = [string]$result.PassedCount
-        (Join-Path $tests 'arcbox-tests-failed.txt') = [string]$result.FailedCount
+        (Join-Path $tests 'arcbox-tests-succeeded.txt') = "$observedOk/8 observed OK"
+        (Join-Path $tests 'arcbox-tests-failed.txt') = "$stoppedGuests ($notObserved unverified)"
         (Join-Path $Env:ArcBoxDir 'Status\DeploymentStatus.txt') =
             "LevelUp desktop snapshot ($( [datetime]::UtcNow.ToString('u') ))`r`n" +
-            "Tests succeeded: $($result.PassedCount)`r`nTests failed: $($result.FailedCount)`r`n" +
-            "Scope: six Hyper-V guest states and the two expected Azure Arc connections.`r`n" +
+            "VMs running: $running/6; not running: $stoppedGuests; not observed: $missingGuests.`r`n" +
+            "Azure Arc: $connected/2 expected connections verified.`r`n" +
             "This is not a student readiness verdict.`r`n"
     }
     foreach ($entry in $readback.GetEnumerator()) {
@@ -799,9 +810,8 @@ try {
             [IO.File]::Move($temp, $dest, $true)
         } finally { [IO.File]::Delete($temp) }
     }
-    Write-ArcBoxJournal servers INFO 'LevelUp desktop test counts recorded; they do not attest student readiness.' -Milestone
 } catch {
-    Write-ArcBoxJournal servers WARNING 'LevelUp desktop test counts could not be published. Provisioning continues.' -Failure $_ -Milestone
+    Write-ArcBoxJournal servers WARNING 'LevelUp desktop snapshot could not be published. Provisioning continues.' -Failure $_ -Milestone
 }
 if ($arcFailures.Count -eq 0) {
     Write-ArcBoxHostEvent arc-connect ok
@@ -829,15 +839,14 @@ if ($null -ne $DeliveryFacts) {
         elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'workbook.ok') -PathType Leaf) {
             $DeliveryFacts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
         }
-        $expectedGuests = $Win2k25vmName,$Win2k22vmName,$SQLvmName,$Ubuntu01vmName,$Ubuntu02vmName,$ProxyvmName
-        $DeliveryFacts['guest-vms'] = if ($expectedGuests.Count -ne $guestStates.Count) {
+        $DeliveryFacts['guest-vms'] = if ($missingGuests) {
             New-ArcBoxDeliveryObservation not_verified guest-inventory-incomplete
-        } elseif (@($expectedGuests | Where-Object { $guestStates[$_] -cne 'Running' }).Count) {
+        } elseif ($stoppedGuests) {
             New-ArcBoxDeliveryObservation failed guest-not-running
         } else { New-ArcBoxDeliveryObservation passed six-guests-running }
         $DeliveryFacts['linux-access'] = Get-ArcBoxDeliveryLinuxState $guestSessions $addresses
         $DeliveryFacts['onboarding-boundary'] = Get-ArcBoxDeliveryOnboardingState $guestSessions $WindowsCredential
-        $DeliveryFacts['arc-connected'] = if ($arcConnected.ContainsKey($Win2k25vmName) -and $arcConnected.ContainsKey($Ubuntu01vmName)) {
+        $DeliveryFacts['arc-connected'] = if ($connected -eq $expectedArc.Count) {
             New-ArcBoxDeliveryObservation passed two-arc-connections-observed
         } else { New-ArcBoxDeliveryObservation not_verified expected-arc-connections-missing }
         $DeliveryFacts['sql-helpers'] = if (Test-Path -LiteralPath (Join-Path $env:ArcBoxDir 'InstallArcSQLExtensionAtScale.ps1') -PathType Leaf) {
@@ -855,16 +864,16 @@ if ($null -ne $DeliveryFacts) {
         }
         $proxyProbe = { Test-ArcBoxDeliveryProxy $guestSessions[$ProxyvmName] $addresses[$ProxyvmName] }
         try {
-            if ($proxyActiveFor07) {
+            if ($proxy07.baselineActive) {
                 $DeliveryFacts.proxy = Invoke-ArcBoxDeliveryProxyRepair $PSScriptRoot $proxyProbe { Start-ArcBoxDeliverySquid $guestSessions[$ProxyvmName] }
             } else { $DeliveryFacts.proxy = & $proxyProbe }
         } catch {
             $DeliveryFacts.proxy = New-ArcBoxDeliveryObservation not_verified proxy-probe-unavailable
-            Write-ArcBoxJournal proxy WARNING 'Factory proxy check could not complete; no remediation success is inferred.' -Failure $_ -Durable
+            Write-ArcBoxJournal proxy WARNING 'Factory proxy check could not complete; no remediation success is inferred.' -Failure $_ -Milestone
         }
     } catch {
         Write-ArcBoxJournal servers WARNING 'Factory observations are incomplete. Missing checks block delivery, not technical provisioning.' `
-            -Failure $_ -Operation 'Collect factory checks' -Durable
+            -Failure $_ -Operation 'Collect factory checks' -Milestone
     }
 }
 
@@ -882,7 +891,7 @@ if (Test-Path -LiteralPath (Join-Path $Env:ArcBoxDir 'Student07\instance.json') 
             attempt = [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')
             release = ($artifactBase.Split('/')[5])
             observedUtc = [datetime]::UtcNow.ToString('o')
-            proxyActive = $proxyActiveFor07
+            proxyActive = $proxy07.baselineActive
             arcConnected = @(
                 if ($arcConnected.ContainsKey($Win2k25vmName)) { 'arcbox-win2k25' }
                 if ($arcConnected.ContainsKey($Ubuntu01vmName)) { 'arcbox-ubuntu-01' }

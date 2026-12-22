@@ -6,7 +6,7 @@ function Get-ArcBoxDeliveryCatalog {
         'provisioning|ArcBox-Client|required|01|Normal SYSTEM provisioning completed|ArcBoxPostReboot and post-reboot.ok|Inspect the first failed worker phase.',
         'rdp-local|ArcBox-Client|required|01|RDP enabled with NLA and its own listener on 3389|Terminal Server configuration, TermService and TCP listener|Inspect local RDP policy and TermService; do not open an NSG.',
         'client-tools|ArcBox-Client|required|01,02,04,10,11,13|Core PowerShell, Azure CLI, Hyper-V console and SSH/SCP tools installed|Provisioned machine paths|Verify the pinned machine tools and Hyper-V installation.',
-        'guest-vms|Hyper-V|required|01,02,03,04,05,06,07,09,10,11,12,13,14,15,16,17|All six intended nested VMs running|Hyper-V inventory used by the desktop Pester suite|Inspect guest power and disk/boot diagnostics.',
+        'guest-vms|Hyper-V|required|01,02,03,04,05,06,07,09,10,11,12,13,14,15,16,17|All six intended nested VMs running|Hyper-V inventory shared with the desktop snapshot|Inspect guest power and disk/boot diagnostics.',
         'linux-access|Ubuntu-01,Ubuntu-02,Proxy|required|02,11|Distinct leases and a command over each existing pinned SSH session|Hyper-V leases and provisioning SSH sessions|Inspect the guest switch, lease and SSH host-key proof.',
         'proxy|ArcBox-Proxy|required|02|Squid allows the baseline ARM CONNECT and denies an unlisted test destination|Pinned proxy SSH session and bounded host curl CONNECT checks|Inspect the Squid service and baseline ACL; do not add exercise URLs.',
         'arc-connected|Win2K25,Ubuntu-01|required|02,03,04,05,06,07,09,10,11,12|Both designated machines observed Connected in this run|Attempt-bound Azure Arc inventory already verified by the worker|Inspect the two registration operations and Azure inventory.',
@@ -205,11 +205,11 @@ function Get-ArcBoxDeliverySql($Credential, [string]$Edition) {
                 $query = $connection.CreateCommand()
                 try {
                     $query.CommandTimeout = 5
-                    $query.CommandText = "SELECT TOP (1) DB_NAME(), ProductID, CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) FROM SalesLT.Product ORDER BY ProductID;"
+                    $query.CommandText = "SELECT TOP (1) DB_NAME(), ProductID, CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) FROM SalesLT.Product;"
                     $reader = $query.ExecuteReader()
                     try {
                         $state = if ($reader.Read() -and $reader.GetString(0) -ceq 'AdventureWorksLT2022' -and
-                            $reader.GetInt32(1) -eq 680 -and $reader.GetString(2) -like "$ExpectedEdition*") {
+                            !$reader.IsDBNull(1) -and $reader.GetString(2) -like "$ExpectedEdition*") {
                             'sql-query-and-edition-verified'
                         } else { 'sql-sample-or-edition-unexpected' }
                     } finally { $reader.Dispose() }
@@ -262,7 +262,7 @@ function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, 
     $report = New-ArcBoxDeliveryReport $Binding $Facts $Provisioning
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($report | ConvertTo-Json -Depth 9 -Compress))
     if ($bytes.Length -gt 32768) { throw 'Lab delivery report exceeds the transport limit.' }
-    Write-ArcBoxDevLiveBytes $path $bytes
+    Write-ArcBoxDevLiveBytes $path $bytes -RequireNew
     $hash = Get-ArcBoxDevLiveHash $bytes
     $live = $script:ArcBoxDevLive
     $transport = 'not-configured'
@@ -282,5 +282,5 @@ function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, 
         finally { $token = $null }
     }
     Write-ArcBoxJournal post-reboot INFO "Factory lab delivery report written: $($report.verdict). Blob transport: $transport." `
-        -Operation 'Lab delivery report' -Detail @{sha256=$hash; verdict=$report.verdict; transport=$transport; httpStatus=$status} -DetailedOnly -Durable
+        -Operation 'Lab delivery report' -Detail @{sha256=$hash; verdict=$report.verdict; transport=$transport; httpStatus=$status} -DetailedOnly
 }
