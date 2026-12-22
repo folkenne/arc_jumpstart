@@ -167,11 +167,21 @@ function Initialize-ArcBoxGuests {
         $cpu, $memory, $secureBoot = $layout[$name]
         $path = Join-Path $Root "VBD-$name.vhdx"
         $vm = Get-VM -Name $name -ErrorAction SilentlyContinue
-        if (-not $vm) {
+        $newGuest = !$vm
+        if ($newGuest) {
             $vm = Invoke-ArcBoxOperation servers 'Create guest VM' $name -Command {
                 New-VM -Name $name -Path $Root -VHDPath $path -Generation 2 `
                     -MemoryStartupBytes $memory -SwitchName 'InternalNATSwitch' -ErrorAction Stop
             }
+            # Isolate the new guest before enabling automatic startup. Never alter an unverified existing VM.
+            Add-VMNetworkAdapterAcl -VMName $name -RemoteIPAddress '169.254.169.254/32' -Direction Outbound -Action Deny -ErrorAction Stop
+        }
+        $acl = @(Get-VMNetworkAdapterAcl -VMName $name -ErrorAction Stop | Where-Object {
+            [string]$_.Direction -eq 'Outbound' -and [string]$_.Action -eq 'Deny' -and
+            [string]$_.RemoteAddress -in '169.254.169.254','169.254.169.254/32'
+        })
+        if ($acl.Count -ne 1) { throw "Missing IMDS isolation before starting $name." }
+        if ($newGuest) {
             Set-VM -VM $vm -ProcessorCount $cpu -StaticMemory `
                 -AutomaticStartAction Start -AutomaticStopAction ShutDown
             Set-VMFirmware -VM $vm -EnableSecureBoot $(if ($secureBoot) { 'On' } else { 'Off' })

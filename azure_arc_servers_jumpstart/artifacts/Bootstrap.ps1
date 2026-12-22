@@ -578,7 +578,7 @@ try {
     $action07 = New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -NonInteractive -File "{0}"' -f $probePath)
     Register-ScheduledTask -TaskName 'ArcBox-Student07' -TaskPath '\' -Action $action07 -Trigger @($trigger07,$rendezvous07) `
         -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive -RunLevel Limited) `
-        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)) `
+        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 150)) `
         -ErrorAction Stop | Out-Null
     Write-ArcBoxJournal tasks INFO 'Student 07 observation task registered; no learner check has run.'
 } catch {

@@ -57,7 +57,21 @@ function Write-ArcBox07PresentationState([string]$Binding, [ValidateSet('pending
     } finally { [IO.File]::Delete($pending) }
 }
 
-function Invoke-ArcBox07Probe($Name, $Target, $SessionId) {
+function Get-ArcBox07Inventory {
+    if (!(Get-Command Get-VM -Module Hyper-V -ErrorAction Ignore)) { return }
+    # The six decisions must share a single observation under this session token.
+    [pscustomobject]@{VMs=@(Hyper-V\Get-VM -ErrorAction Stop); observedUtc=[datetime]::UtcNow.ToString('o')}
+}
+
+function Get-ArcBox07Terminal([hashtable]$Snapshot) {
+    if (!$Snapshot.ContainsKey('terminal')) {
+        $Snapshot.terminal = $null
+        $Snapshot.terminal = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction Stop | Select-Object -First 1
+    }
+    $Snapshot.terminal
+}
+
+function Invoke-ArcBox07Probe($Name, $Target, $SessionId, [hashtable]$Snapshot = @{}) {
     switch ($Name) {
         'rdp-session' {
             if (!('ArcBox.Student07Session' -as [type])) {
@@ -87,7 +101,7 @@ namespace ArcBox {
         'windows-shortcuts' {
             $programs = [Environment]::GetFolderPath('CommonPrograms')
             $shell = New-Object -ComObject WScript.Shell
-            $app = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction Stop | Select-Object -First 1
+            $app = Get-ArcBox07Terminal $Snapshot
             if (!$app.InstallLocation) { return New-ArcBox07Result failed 'shortcut-missing-or-unexpected' }
             $expected = @{
                 'ArcBox - PuTTY.lnk' = (Join-Path $env:ProgramFiles 'PuTTY\putty.exe')
@@ -131,14 +145,19 @@ namespace ArcBox {
             return New-ArcBox07Result passed 'profile-presentation-settings-observed'
         }
         'vm-running' {
-            if (!(Get-Command Get-VM -Module Hyper-V -ErrorAction Ignore)) {
-                return New-ArcBox07Result not_verified 'vm-inventory-unavailable'
+            if (!$Snapshot.ContainsKey('inventory')) {
+                $Snapshot.inventory = $null
+                $Snapshot.inventory = Get-ArcBox07Inventory
             }
-            $vm = @(Hyper-V\Get-VM -ErrorAction Stop | Where-Object { $_.Name -ieq $Target })
+            if (!$Snapshot.inventory) { return New-ArcBox07Result not_verified 'vm-inventory-unavailable' }
+            $vm = @($Snapshot.inventory.VMs | Where-Object { $_.Name -ieq $Target })
             if ($vm.Count -ne 1 -or $vm[0].State -ne 'Running') {
-                return New-ArcBox07Result failed 'vm-not-running-or-missing'
+                $result = New-ArcBox07Result failed 'vm-not-running-or-missing'
+            } else {
+                $result = New-ArcBox07Result passed 'vm-running-observed'
             }
-            return New-ArcBox07Result passed 'vm-running-observed'
+            $result.observedUtc = $Snapshot.inventory.observedUtc
+            return $result
         }
         default { throw 'Unknown ArcBox 07 probe.' }
     }
@@ -159,6 +178,7 @@ function New-ArcBox07Report($Profile, $Context, [int]$SessionId, [bool]$StudentC
                 try { $result = & $Probe $spec.probe $target $SessionId }
                 catch { $result = New-ArcBox07Result not_verified 'probe-unavailable' }
                 $ended = [datetime]::UtcNow.ToString('o')
+                if ($spec.probe -ceq 'vm-running' -and $result.observedUtc) { $began = $ended = $result.observedUtc }
             }
             [ordered]@{stageId=$spec.stageId;checkId=$spec.checkId;targetId=$target;startedUtc=$began;
                 completedUtc=$ended;state=$result.state;proof=$result.proof}

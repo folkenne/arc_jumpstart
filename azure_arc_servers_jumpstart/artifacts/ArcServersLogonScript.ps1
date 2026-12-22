@@ -206,13 +206,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not generate the protected Linux worker 
 [IO.File]::WriteAllText((Join-Path $sshDir 'empty-ssh-config'), '', [Text.Encoding]::ASCII)
 $artifactBase = [Environment]::GetEnvironmentVariable('templateBaseUrl','Machine')
 Initialize-ArcBoxGuests -Root $Env:ArcBoxVMDir
-foreach ($name in $linuxGuests) {
-    Add-VMNetworkAdapterAcl -VMName $name -RemoteIPAddress '169.254.169.254/32' -Direction Outbound -Action Deny
-    $acl = @(Get-VMNetworkAdapterAcl -VMName $name | Where-Object {
-        [string]$_.Direction -eq 'Outbound' -and [string]$_.Action -eq 'Deny' -and $_.RemoteAddress -eq '169.254.169.254'
-    })
-    if ($acl.Count -ne 1) { throw "Missing IMDS isolation before starting $name." }
-}
 if ((Invoke-WebRequest -Uri 'http://169.254.169.254/metadata/instance?api-version=2021-02-01' `
     -Headers @{ Metadata = 'true' } -NoProxy -MaximumRedirection 0 -TimeoutSec 5).StatusCode -ne 200) {
     throw 'Host IMDS positive control failed.'
@@ -678,7 +671,7 @@ function Update-ArcBoxGuestArcBranches {
         if ($result.Failure) {
             $arcFailures[$name] = $result.Failure
         } else {
-            $arcConnected[$name] = $result.Id
+            $arcConnected[$name] = [datetime]::UtcNow.ToString('o')
             if (!$arcFeatures.Started) {
                 Write-ArcBoxHostEvent arc-features start
                 $arcFeatures.Started = $true
@@ -836,6 +829,7 @@ if ($arcFeatures.Failures.Count) {
 #az connectedmachine extension create --name MDE.Windows --machine-name $machine.name $Win2k25vmName --resource-group $resourceGroup --publisher "Microsoft.Azure.Security" --type "MDE.Windows" --type-handler-version "1.0" --location $azureLocation --enable-auto-upgrade --no-wait
 
 if ($null -ne $DeliveryFacts) {
+    $arcUnregistered = @{}
     try {
         if ($workbookFailure) { $DeliveryFacts.workspace = New-ArcBoxDeliveryObservation failed workspace-or-workbook-failed }
         elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'workbook.ok') -PathType Leaf) {
@@ -846,8 +840,9 @@ if ($null -ne $DeliveryFacts) {
         } elseif ($stoppedGuests) {
             New-ArcBoxDeliveryObservation failed guest-not-running
         } else { New-ArcBoxDeliveryObservation passed six-guests-running }
-        $DeliveryFacts['linux-access'] = Get-ArcBoxDeliveryLinuxState $guestSessions $addresses
-        $DeliveryFacts['onboarding-boundary'] = Get-ArcBoxDeliveryOnboardingState $guestSessions $WindowsCredential
+        $guestHostnames = @{}
+        $DeliveryFacts['linux-access'] = Get-ArcBoxDeliveryLinuxState $guestSessions $addresses $guestHostnames
+        $DeliveryFacts['onboarding-boundary'] = Get-ArcBoxDeliveryOnboardingState $guestSessions $WindowsCredential $arcUnregistered
         $DeliveryFacts['arc-connected'] = if ($connected -eq $expectedArc.Count) {
             New-ArcBoxDeliveryObservation passed two-arc-connections-observed
         } else { New-ArcBoxDeliveryObservation not_verified expected-arc-connections-missing }
@@ -885,25 +880,29 @@ if ($packageFailures.Count) {
 if ($featureFailure) { throw $featureFailure }
 if ($workbookFailure) { throw $workbookFailure }
 
-if (Test-Path -LiteralPath (Join-Path $Env:ArcBoxDir 'Student07\instance.json') -PathType Leaf) {
-    $pendingBaseline = Join-Path $PSScriptRoot ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
+if ($null -ne $DeliveryFacts) {
     try {
-        $baseline = @{
-            run = [Environment]::GetEnvironmentVariable('ArcBoxRunId', 'Machine')
-            attempt = [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')
-            release = ($artifactBase.Split('/')[5])
-            observedUtc = [datetime]::UtcNow.ToString('o')
-            proxyActive = $proxy07.baselineActive
-            arcConnected = @(
-                if ($arcConnected.ContainsKey($Win2k25vmName)) { 'arcbox-win2k25' }
-                if ($arcConnected.ContainsKey($Ubuntu01vmName)) { 'arcbox-ubuntu-01' }
-            )
+        # Carry only observations from this invocation. The private report lists its own fixed catalog.
+        $boundary = $DeliveryFacts['onboarding-boundary']
+        $times = @($arcConnected.Values) + @($arcUnregistered.Values) + @($boundary.observedUtc, $DeliveryFacts.proxy.observedUtc)
+        $DeliveryFacts.studentBaseline = @{
+            observedUtc = $times | Where-Object { $_ } | Sort-Object | Select-Object -First 1
+            proxyStatus = if ($DeliveryFacts.proxy) { $DeliveryFacts.proxy.status } else { 'not_verified' }
+            arcConnected = @($arcConnected.Keys | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object)
+            arcUnregistered = @($arcUnregistered.Keys | Sort-Object)
         }
-        [IO.File]::WriteAllText($pendingBaseline, ($baseline | ConvertTo-Json -Compress))
-        [IO.File]::Move($pendingBaseline, (Join-Path $PSScriptRoot 'student07-baseline.json'), $true)
+        # Reuse the host keys pinned by the worker. Never copy its private authentication key.
+        $DeliveryFacts.studentSshHosts = @(foreach ($name in $linuxGuests) {
+            $role = $name.ToLowerInvariant()
+            $expected = if ($name -ceq $ProxyvmName) { 'proxy' } else { $role }
+            $ip = $addresses[$name]
+            if ($guestHostnames[$name] -ine $expected -or $ip -cnotmatch '\A10\.10\.1\.(?:1[0-9]{2}|200)\z') { continue }
+            $key = Get-ArcBoxLinuxKnownHost $name $ip $sshOptions[$name].UserKnownHostsFile
+            if ($key) { @{role=$role; hostname=$expected; address=$ip; hostKey=$key} }
+        })
     } catch {
-        Write-ArcBoxJournal servers WARNING 'The Student 07 initial baseline was not recorded.' -Durable
-    } finally { [IO.File]::Delete($pendingBaseline) }
+        Write-Warning 'Student 07 baseline or SSH host pins could not be collected.' -WarningAction Continue
+    }
 }
 
 } finally {

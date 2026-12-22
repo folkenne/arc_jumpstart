@@ -3,19 +3,20 @@
   "profileVersion": "itpro-initial-v2",
   "checks": [
     {"stageId": "student-rdp", "checkId": "rdp-session", "targets": ["arcbox-client"], "probe": "rdp-session"},
-    {"stageId": "student-rdp", "checkId": "rdp-entry-path", "targets": ["arcbox-client"], "probe": null},
+    {"stageId": "student-rdp", "checkId": "rdp-entry-path", "targets": ["arcbox-client"], "probe": "rdp-entry-path"},
     {"stageId": "student-windows", "checkId": "windows-shortcuts", "targets": ["arcbox-client"], "probe": "windows-shortcuts"},
     {"stageId": "student-windows", "checkId": "windows-profiles-staged", "targets": ["arcbox-client"], "probe": "windows-shell-profiles"},
     {"stageId": "student-windows", "checkId": "windows-presentation-settings", "targets": ["arcbox-client"], "probe": "windows-presentation-settings"},
     {"stageId": "student-windows", "checkId": "windows-interactive-presentation", "targets": ["arcbox-client"], "probe": "windows-interactive-presentation"},
     {"stageId": "student-windows", "checkId": "windows-tool-windows", "targets": ["arcbox-client"], "probe": "windows-tool-windows"},
-    {"stageId": "student-windows", "checkId": "windows-interactive-tools", "targets": ["arcbox-client"], "probe": null},
+    {"stageId": "student-windows", "checkId": "windows-interactive-tools", "targets": ["arcbox-client"], "probe": "windows-interactive-tools"},
     {"stageId": "student-ubuntu", "checkId": "ubuntu-student-tty", "targets": ["arcbox-ubuntu-01", "arcbox-ubuntu-02"], "probe": "ubuntu-student-tty"},
     {"stageId": "student-ubuntu", "checkId": "ubuntu-student-quiet-transfer", "targets": ["arcbox-ubuntu-01", "arcbox-ubuntu-02"], "probe": "ubuntu-student-quiet-transfer"},
-    {"stageId": "student-sql", "checkId": "sql-student-ssms", "targets": ["arcbox-sql"], "probe": null},
-    {"stageId": "initial-baseline", "checkId": "initial-boundary", "targets": ["arcbox-client"], "probe": null},
+    {"stageId": "student-sql", "checkId": "sql-student-ssms", "targets": ["arcbox-sql"], "probe": "sql-student-ssms"},
+    {"stageId": "initial-baseline", "checkId": "initial-boundary", "targets": ["arcbox-client"], "probe": "initial-boundary"},
     {"stageId": "initial-baseline", "checkId": "vm-running", "targets": ["arcbox-win2k25", "arcbox-win2k22", "arcbox-sql", "arcbox-ubuntu-01", "arcbox-ubuntu-02", "arcbox-proxy"], "probe": "vm-running"},
-    {"stageId": "initial-baseline", "checkId": "arc-initial-state", "targets": ["arcbox-win2k25", "arcbox-win2k22", "arcbox-ubuntu-01", "arcbox-ubuntu-02"], "probe": "arc-initial-state"},
+    {"stageId": "initial-baseline", "checkId": "arc-initial-state", "targets": ["arcbox-win2k25", "arcbox-win2k22", "arcbox-ubuntu-01", "arcbox-ubuntu-02", "arcbox-sql"], "probe": "arc-initial-state"},
+    {"stageId": "initial-baseline", "checkId": "proxy-ssh-entry", "targets": ["arcbox-proxy"], "probe": "proxy-ssh-entry"},
     {"stageId": "initial-baseline", "checkId": "proxy-initial-service", "targets": ["arcbox-proxy"], "probe": "proxy-initial-service"}
   ]
 }

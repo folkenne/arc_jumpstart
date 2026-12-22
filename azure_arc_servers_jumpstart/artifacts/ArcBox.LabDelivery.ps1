@@ -101,15 +101,18 @@ function Invoke-ArcBoxDeliveryGuestReadback([scriptblock]$Start, [int]$Timeout =
     finally { if ($job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue } }
 }
 
-function Get-ArcBoxDeliveryLinuxState($Sessions, $Addresses) {
+function Get-ArcBoxDeliveryLinuxState($Sessions, $Addresses, [hashtable]$Hostnames) {
     $names = 'ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy'
     $observed = @(foreach ($name in $names) { if ($Addresses[$name]) { $Addresses[$name] } })
     if ($observed.Count -ne 3) { return New-ArcBoxDeliveryObservation not_verified linux-lease-missing }
     if (@($observed | Sort-Object -Unique).Count -ne 3) { return New-ArcBoxDeliveryObservation failed linux-lease-duplicate }
     foreach ($name in $names) {
-        if (!$Sessions[$name] -or (Invoke-ArcBoxDeliveryGuestReadback {
-                Invoke-Command -Session $Sessions[$name] -AsJob -ErrorAction Stop -ScriptBlock { 'arcbox-ssh-ready' }
-            }) -cne 'arcbox-ssh-ready') { return New-ArcBoxDeliveryObservation not_verified "ssh-unverified-$($name.ToLowerInvariant())" }
+        if (!$Sessions[$name]) { return New-ArcBoxDeliveryObservation not_verified "ssh-unverified-$($name.ToLowerInvariant())" }
+        $observedName = Invoke-ArcBoxDeliveryGuestReadback {
+            Invoke-Command -Session $Sessions[$name] -AsJob -ErrorAction Stop -ScriptBlock { [Net.Dns]::GetHostName() }
+        }
+        if (!$observedName) { return New-ArcBoxDeliveryObservation not_verified "ssh-unverified-$($name.ToLowerInvariant())" }
+        if ($null -ne $Hostnames) { $Hostnames[$name] = $observedName }
     }
     New-ArcBoxDeliveryObservation passed distinct-leases-and-ssh
 }
@@ -222,13 +225,15 @@ function Get-ArcBoxDeliverySql($Credential, [string]$Edition) {
     }
 }
 
-function Get-ArcBoxDeliveryOnboardingState($Sessions, $Credential) {
+function Get-ArcBoxDeliveryOnboardingState($Sessions, $Credential, [hashtable]$Unregistered) {
     $agentStatus = Get-ArcBoxAgentStatusCommand
+    $failureCode = $unknownCode = $null
     foreach ($name in 'ArcBox-Win2K22','ArcBox-Ubuntu-02','ArcBox-SQL') {
         $startArgs = if ($name -ceq 'ArcBox-Ubuntu-02') { @{Session=$Sessions[$name]} }
             else { @{VMName=$name; Credential=$Credential} }
         if (!$startArgs.Values -or $startArgs.Values -contains $null) {
-            return New-ArcBoxDeliveryObservation not_verified onboarding-session-unavailable
+            if (!$unknownCode) { $unknownCode = 'onboarding-session-unavailable' }
+            continue
         }
         $result = Invoke-ArcBoxDeliveryGuestReadback {
             Invoke-Command @startArgs -AsJob -ErrorAction Stop -ScriptBlock {
@@ -248,11 +253,16 @@ function Get-ArcBoxDeliveryOnboardingState($Sessions, $Credential) {
                 'unknown'
             } -ArgumentList ($agentStatus.ToString())
         }
-        if ($result -ceq 'registered') { return New-ArcBoxDeliveryObservation failed "unexpected-arc-$($name.ToLowerInvariant())" }
-        if ($result -cnotin 'agent-absent','not-registered') {
-            return New-ArcBoxDeliveryObservation not_verified "arc-state-unverified-$($name.ToLowerInvariant())"
-        }
+        $role = $name.ToLowerInvariant()
+        if ($result -ceq 'registered') {
+            if (!$failureCode) { $failureCode = "unexpected-arc-$role" }
+        } elseif ($result -cin 'agent-absent','not-registered') {
+            if ($null -ne $Unregistered) { $Unregistered[$role] = [datetime]::UtcNow.ToString('o') }
+        } elseif (!$unknownCode) { $unknownCode = "arc-state-unverified-$role" }
     }
+    # Keep each verified student target, but an observed registration takes precedence in the report.
+    if ($failureCode) { return New-ArcBoxDeliveryObservation failed $failureCode }
+    if ($unknownCode) { return New-ArcBoxDeliveryObservation not_verified $unknownCode }
     New-ArcBoxDeliveryObservation passed onboarding-targets-unregistered
 }
 

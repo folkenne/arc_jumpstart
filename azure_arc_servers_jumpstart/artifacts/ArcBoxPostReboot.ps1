@@ -99,7 +99,17 @@ try {
     try { $lock = [IO.File]::Open((Join-Path $work 'startup.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { Stop-ArcBoxHostStep checkpoint 'Another startup worker owns the attempt lock.' }
     $entryPhase = 'check-worker-completion'
-    if (Test-Path -LiteralPath (Join-Path $work 'post-reboot.ok')) { return }
+    # A final failure also closes this attempt. Preserve the first report under the startup lock.
+    $reportPath = Join-Path $work 'lab-delivery.json'
+    if (Test-Path -LiteralPath (Join-Path $work 'post-reboot.ok')) {
+        if (!(Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+            Write-Warning 'SYSTEM already completed without a delivery report. Delivery remains unverified.' -WarningAction Continue
+        }
+        return
+    }
+    if ((Test-Path -LiteralPath $reportPath) -or (Test-Path -LiteralPath (Join-Path $work 'post-reboot.failed'))) {
+        Stop-ArcBoxHostStep checkpoint 'A terminal failure already closed this attempt. No provisioning replay.'
+    }
     $entryPhase = 'start-transcript'
     Start-Transcript -Path "C:\ArcBox\Logs\ArcBoxPostReboot-provisioning-$attempt.log" -Append | Out-Null
     $transcribing = $true
@@ -260,6 +270,12 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $work 'workbook.ok') -PathType Leaf)) {
         Stop-ArcBoxHostStep workbook 'Workbook completion checkpoint is missing; do not infer completion from the server checkpoint.'
     }
+    $deliveryFacts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
+    try { Get-ArcBoxDeliveryClientFacts $deliveryFacts }
+    catch {
+        Write-ArcBoxJournal post-reboot WARNING 'Client observations are incomplete. Missing checks cannot attest delivery.' `
+            -Operation 'Collect factory checks' -Failure $_ -Milestone
+    }
     $finished = (Get-Date).ToUniversalTime().ToString('o')
     $completion = [ordered]@{
         attempt = $attempt
@@ -271,19 +287,21 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $work 'post-reboot.pending'), ($completion | ConvertTo-Json -Compress))
     [IO.File]::Move((Join-Path $work 'post-reboot.pending'), (Join-Path $work 'post-reboot.ok'))
-    Write-ArcBoxHostEvent post-reboot ok
-    Write-ArcBoxJournal post-reboot INFO 'SYSTEM completion marker written for this attempt and boot. The six-guest handoff still requires independent verification.'
-    $deliveryFacts.workspace = New-ArcBoxDeliveryObservation passed workspace-and-workbook-observed
-    try { Get-ArcBoxDeliveryClientFacts $deliveryFacts }
-    catch {
-        Write-ArcBoxJournal post-reboot WARNING 'Client observations are incomplete. Missing checks cannot attest delivery.' `
-            -Operation 'Collect factory checks' -Failure $_ -Milestone
-    }
     try { Complete-ArcBoxLabDelivery $work $deliveryBinding $deliveryFacts 'succeeded' }
     catch {
-        Write-ArcBoxJournal post-reboot ERROR 'Lab delivery report unavailable. Do not infer readiness from the SYSTEM completion marker.' `
-            -Operation 'Lab delivery report' -Failure $_ -Milestone
+        if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
+            Write-Warning 'Local delivery report preserved. Its logging or publication is unverified.' -WarningAction Continue
+        } else {
+            try {
+                Write-ArcBoxJournal post-reboot ERROR 'Lab delivery report unavailable. Do not infer readiness from the SYSTEM completion marker.' `
+                    -Operation 'Lab delivery report' -Failure $_ -Milestone
+            } catch { Write-Warning 'No delivery report. The completion marker does not establish readiness.' -WarningAction Continue }
+        }
     }
+    try {
+        Write-ArcBoxHostEvent post-reboot ok
+        Write-ArcBoxJournal post-reboot INFO 'SYSTEM completion marker written for this attempt and boot. The six-guest handoff still requires independent verification.'
+    } catch { Write-Warning 'Completion logging unavailable. Check the local marker and report.' -WarningAction Continue }
 } catch {
     if ($entryPhase) {
         $receiptStatus = 'receipt-unavailable'
@@ -292,22 +310,40 @@ try {
         Write-Warning "SYSTEM worker entry stopped [$entryPhase]; $receiptStatus." -WarningAction Continue
         throw
     }
-    Write-ArcBoxJournal post-reboot ERROR 'SYSTEM worker stopped. Unreached or externally dispatched stages are not verified; inspect the worker log and checkpoints.' `
-        -Failure $_ -Operation 'SYSTEM startup worker' -LastConfirmed 'See the last completed checkpoint for this attempt.'
-    Write-ArcBoxHostEvent post-reboot failed (Get-ArcBoxHostFailureCode $_ 'checkpoint') -Failure $_
-    if ($deliveryBinding -and !(Test-Path -LiteralPath (Join-Path $work 'lab-delivery.json'))) {
+    # Close the attempt before logging. A journal fault must not hide the original failure or permit a replay.
+    $workerFailure = $_
+    $reportFailure = $null
+    if ($deliveryBinding -and !(Test-Path -LiteralPath (Join-Path $work 'post-reboot.ok')) -and
+        !(Test-Path -LiteralPath (Join-Path $work 'lab-delivery.json'))) {
         try { Complete-ArcBoxLabDelivery $work $deliveryBinding $deliveryFacts 'failed' }
         catch {
-            Write-ArcBoxJournal post-reboot ERROR 'The failed provisioning attempt has no delivery report.' `
-                -Operation 'Lab delivery report' -Failure $_ -Durable
+            # Keep a non-replay checkpoint if the technical failure could not be reported.
+            if (!(Test-Path -LiteralPath (Join-Path $work 'lab-delivery.json'))) {
+                $reportFailure = $_
+                try { [IO.File]::Open((Join-Path $work 'post-reboot.failed'),'CreateNew','Write','None').Dispose() }
+                catch { Write-Warning 'Cannot persist the failed checkpoint. Inspect the private work directory before recovery.' -WarningAction Continue }
+            } else { Write-Warning 'Local failure report preserved. Its logging or publication is unverified.' -WarningAction Continue }
         }
     }
+    try {
+        Write-ArcBoxJournal post-reboot ERROR 'SYSTEM worker stopped. Unreached or externally dispatched stages are not verified; inspect the worker log and checkpoints.' `
+            -Failure $workerFailure -Operation 'SYSTEM startup worker' -LastConfirmed 'See the last completed checkpoint for this attempt.'
+        if ($reportFailure) {
+            Write-ArcBoxJournal post-reboot ERROR 'The failed provisioning attempt has no delivery report.' `
+                -Operation 'Lab delivery report' -Failure $reportFailure -Durable
+        }
+    } catch { Write-Warning 'Worker failure journal unavailable. Check the original error and private checkpoints.' -WarningAction Continue }
+    try { Write-ArcBoxHostEvent post-reboot failed (Get-ArcBoxHostFailureCode $workerFailure 'checkpoint') -Failure $workerFailure }
+    catch { Write-Warning 'Worker failure event unavailable. The original error follows.' -WarningAction Continue }
     throw
 } finally {
     if (!$entryPhase) { Invoke-ArcBoxDevLiveFlush }
     if ($lock) { $lock.Dispose() }
     if ($transcribing) {
-        if (!$entryPhase) { Write-ArcBoxJournal post-reboot INFO 'End of observed SYSTEM worker activity.' -WorkshopRecap }
+        if (!$entryPhase) {
+            try { Write-ArcBoxJournal post-reboot INFO 'End of observed SYSTEM worker activity.' -WorkshopRecap }
+            catch { Write-Warning 'SYSTEM recap unavailable.' -WarningAction Continue }
+        }
         try { Stop-Transcript | Out-Null }
         catch { Write-Warning 'The SYSTEM worker could not close its transcript; check the administrator journals.' -WarningAction Continue }
     }
@@ -323,31 +359,22 @@ if (Test-Path -LiteralPath (Join-Path $student07 'instance.json') -PathType Leaf
             throw 'Foreign Student07 instance.'
         }
         $marker07 = @{labInstanceId=$instance.labInstanceId;release=$release;bootUtc=$boot;completedUtc=$finished}
-        $baselinePath = Join-Path $work 'student07-baseline.json'
-        if (Test-Path -LiteralPath $baselinePath -PathType Leaf) {
+        # Only the current worker can supply these observations. Do not recover a previous boot's file.
+        $baseline = $deliveryFacts.studentBaseline
+        if ($baseline -and [datetimeoffset]$baseline.observedUtc -ge [datetimeoffset]$boot -and
+            [datetimeoffset]$baseline.observedUtc -le [datetimeoffset]$finished) {
+            $marker07.baseline = $baseline
+        }
+        if ($deliveryFacts.studentSshHosts) {
             try {
-                $file = Get-Item -LiteralPath $baselinePath -Force -ErrorAction Stop
-                if ($file.Length -gt 1024 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    throw 'Unexpected Student07 baseline source.'
-                }
-                $source = Get-Content -Raw -LiteralPath $baselinePath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-                if ($source.run -cne $completion.run -or $source.attempt -cne $attempt -or $source.release -cne $release -or
-                    !$source.observedUtc -or [datetimeoffset]$source.observedUtc -lt [datetimeoffset]$boot -or
-                    [datetimeoffset]$source.observedUtc -gt [datetimeoffset]$finished -or $source.proxyActive -isnot [bool] -or
-                    $source.arcConnected -isnot [array] -or
-                    @($source.arcConnected | Where-Object { $_ -cnotin 'arcbox-win2k25','arcbox-ubuntu-01' }).Count) {
-                    throw 'Student07 baseline is foreign or outside this boot.'
-                }
-                $marker07.baseline = @{
-                    observedUtc = ([datetimeoffset]$source.observedUtc).UtcDateTime.ToString('o')
-                    proxyActive = $source.proxyActive
-                    arcConnected = @($source.arcConnected | Sort-Object -Unique)
-                }
+                $targets = @{labInstanceId=$instance.labInstanceId; release=$release; hosts=$deliveryFacts.studentSshHosts}
+                $bytes = [Text.Encoding]::UTF8.GetBytes(($targets | ConvertTo-Json -Depth 4 -Compress))
+                Write-ArcBoxDevLiveBytes (Join-Path $student07 'student-ssh.json') $bytes -RequireNew
             } catch {
-                Write-ArcBoxJournal post-reboot WARNING 'Student 07 baseline could not be linked to this worker.' -Durable
+                Write-ArcBoxJournal post-reboot WARNING 'Student SSH public host pins unavailable. No student access is inferred.'
             }
         }
-        [IO.File]::WriteAllText($pending07, ($marker07 | ConvertTo-Json -Compress))
+        [IO.File]::WriteAllText($pending07, ($marker07 | ConvertTo-Json -Depth 4 -Compress))
         [IO.File]::Move($pending07, (Join-Path $student07 'worker-finished.json'), $false)
     } catch {
         Write-ArcBoxJournal post-reboot WARNING 'Student 07 checkpoint unavailable; no learner check is inferred.'

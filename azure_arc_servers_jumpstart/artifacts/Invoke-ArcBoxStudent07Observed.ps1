@@ -85,15 +85,20 @@ function Get-ArcBox07SshTarget($Context, [string]$Target) {
     $rows = @($cfg.hosts | Where-Object role -CEQ $Target)
     if ($rows.Count -ne 1) { return }
     $t = $rows[0]
+    $expectedHost = if ($Target -ceq 'arcbox-proxy') { 'proxy' } else { $Target }
     if ($t.address -cnotmatch '\A10\.10\.1\.(?:1[0-9]{2}|200)\z' -or
-        $t.hostKey -cnotmatch '\A[A-Za-z0-9+/]{68}\z' -or $t.hostname -ine $Target -or
+        $t.hostKey -cnotmatch '\A[A-Za-z0-9+/]{68}\z' -or $t.hostname -ine $expectedHost -or
         @($cfg.hosts | Where-Object address -CEQ $t.address).Count -ne 1) { return }
     $t
 }
 
+function Get-ArcBox07StudentIdentity {
+    Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh\arcbox07'
+}
+
 function Confirm-ArcBox07Ubuntu($Name, $Target, $Context) {
     $targetInfo = Get-ArcBox07SshTarget $Context $Target
-    $identity = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh\arcbox07'
+    $identity = Get-ArcBox07StudentIdentity
     if (!$targetInfo -or !(Test-Path -LiteralPath $identity -PathType Leaf) -or
         (Get-Item -LiteralPath $identity -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
         return New-ArcBox07Result not_verified 'student-ssh-context-unavailable'
@@ -109,11 +114,17 @@ function Confirm-ArcBox07Ubuntu($Name, $Target, $Context) {
                   '-o','IdentitiesOnly=yes','-o','IdentityAgent=none','-o','HostKeyAlgorithms=ssh-ed25519',
                   '-o','ConnectTimeout=5','-o','NumberOfPasswordPrompts=0')
         $peer = "jumpstart@$($targetInfo.address)"
-        if ($Name -eq 'ubuntu-student-tty') {
+        if ($Name -cin 'ubuntu-student-tty','proxy-ssh-entry') {
             $command = 'env HISTFILE=/dev/null /usr/bin/timeout 7s bash -ilc ''test -t 0 && test -t 1 && test "$(id -un)" = jumpstart && test "$(id -u)" -ne 0 && printf "ARCBOX07 %s\n" "$(hostname)"'''
             $r = Invoke-ArcBox07Native (Join-Path $bin 'ssh.exe') ($opts + @('-tt',$peer,$command))
             if (!$r -or $r.code -ne 0) { return New-ArcBox07Result not_verified 'student-ssh-session-unavailable' }
             $hostPattern = [regex]::Escape([string]$targetInfo.hostname)
+            if ($Name -ceq 'proxy-ssh-entry') {
+                if ($r.stdout -match "(?m)^ARCBOX07 $hostPattern`r?$") {
+                    return New-ArcBox07Result passed 'student-proxy-tty-observed'
+                }
+                return New-ArcBox07Result failed 'student-proxy-tty-contract-mismatch'
+            }
             $expectedArc = if ($Target -eq 'arcbox-ubuntu-01') { 'Connected' }
                            else { 'Not registered|Unavailable \(local tool not found\)' }
             if ($r.stdout -notmatch "(?m)^ARCBOX07 $hostPattern`r?$" -or
@@ -177,17 +188,77 @@ if ($loaded.Count -eq 2) { [Console]::Write('ARCBOX07-PROFILES-LOADED'); exit 0 
 
 function Confirm-ArcBox07WorkerBaseline($Name, $Target, $Ready) {
     $baseline = $Ready.baseline
-    if ($baseline -and $baseline.observedUtc) {
+    if ($baseline -and $baseline.observedUtc -and
+        [datetimeoffset]$baseline.observedUtc -ge [datetimeoffset]$Ready.bootUtc -and
+        [datetimeoffset]$baseline.observedUtc -le [datetimeoffset]$Ready.completedUtc) {
         if ($Name -ceq 'arc-initial-state' -and $Target -cin 'arcbox-win2k25','arcbox-ubuntu-01' -and
             $baseline.arcConnected -is [array] -and $Target -cin $baseline.arcConnected) {
             return New-ArcBox07Result passed 'worker-arc-connected-observed'
         }
-        if ($Name -ceq 'proxy-initial-service' -and $Target -ceq 'arcbox-proxy' -and
-            $baseline.proxyActive -is [bool] -and $baseline.proxyActive) {
-            return New-ArcBox07Result passed 'worker-proxy-active-observed'
+        if ($Name -ceq 'arc-initial-state' -and $Target -cin 'arcbox-win2k22','arcbox-ubuntu-02','arcbox-sql' -and
+            $baseline.arcUnregistered -is [array] -and $Target -cin $baseline.arcUnregistered) {
+            return New-ArcBox07Result passed 'worker-arc-unregistered-observed'
+        }
+        if ($Name -ceq 'proxy-initial-service' -and $Target -ceq 'arcbox-proxy') {
+            if ($baseline.proxyStatus -ceq 'passed') { return New-ArcBox07Result passed 'worker-proxy-check-passed' }
+            if ($baseline.proxyStatus -ceq 'failed') { return New-ArcBox07Result failed 'worker-proxy-check-failed' }
         }
     }
     New-ArcBox07Result not_verified 'worker-initial-state-not-observed'
+}
+
+function Read-ArcBox07Journey([string]$Path, $Context, $Ready, [string]$SessionRef) {
+    # A missing adapter must not block or repeat student actions. Its readback is
+    # independently matched to the observer's one-use challenge during collection.
+    try {
+        $file = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($file.PSIsContainer -or $file.Length -gt 4096 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        $bytes = [IO.File]::ReadAllBytes($file.FullName)
+        $w = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -ErrorAction Stop
+        if ($w.labInstanceId -cne $Context.labInstanceId -or $w.release -cne $Context.release -or
+            $w.sessionRef -cne $SessionRef -or $w.challenge -cnotmatch '\A[a-f0-9]{32}\z' -or
+            !$w.bootUtc -or !$w.observedUtc -or !$w.sessionOpenedUtc -or
+            [datetimeoffset]$w.bootUtc -ne [datetimeoffset]$Ready.bootUtc -or
+            [datetimeoffset]$w.sessionOpenedUtc -lt [datetimeoffset]$Ready.completedUtc -or
+            [datetimeoffset]$w.observedUtc -lt [datetimeoffset]$w.sessionOpenedUtc -or
+            [datetimeoffset]$w.observedUtc -gt [datetimeoffset]::UtcNow) { return }
+        [pscustomobject]@{facts=$w;sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()}
+    } catch { return }
+}
+
+function Confirm-ArcBox07Journey($Name, $Facts) {
+    # Only observations, never a success flag or a direct launch, satisfy these checks.
+    switch ($Name) {
+        'rdp-entry-path' {
+            if ($Facts.route -ceq 'rdp-direct' -and $Facts.peerSha256 -cmatch '\A[a-f0-9]{64}\z' -and
+                $Facts.eventId -is [long] -and $Facts.eventId -eq 21) {
+                return New-ArcBox07Result passed 'student-rdp-entry-observed'
+            }
+        }
+        'initial-boundary' {
+            if ($Facts.priorSessions -is [long] -and $Facts.priorSessions -eq 0 -and
+                $Facts.initialWindowRef -cmatch '\A[a-f0-9]{32}\z') {
+                return New-ArcBox07Result passed 'student-first-session-observed'
+            }
+        }
+        'windows-interactive-tools' {
+            if ($Facts.windows.console -ieq 'arcbox-win2k22' -and $Facts.windows.computer -ieq 'arcbox-win2k22' -and
+                $Facts.windows.echo -ceq $Facts.challenge -and $Facts.windows.transport -ceq 'vmconnect') {
+                return New-ArcBox07Result passed 'student-vmconnect-shell-observed'
+            }
+        }
+        'sql-student-ssms' {
+            $sql = $Facts.sql
+            if ($sql.console -ieq 'arcbox-sql' -and $sql.transport -ceq 'vmconnect' -and
+                $sql.application -ceq 'Microsoft SQL Server Management Studio - Query' -and
+                $sql.computer -ieq 'arcbox-sql' -and $sql.database -imatch '\AAdventureWorksLT[0-9]{4}\z' -and
+                $sql.echo -ceq $Facts.challenge -and $sql.products -is [long] -and $sql.products -gt 0 -and
+                $sql.incremental -is [long] -and $sql.incremental -eq 0) {
+                return New-ArcBox07Result passed 'student-ssms-query-observed'
+            }
+        }
+    }
+    New-ArcBox07Result not_verified 'student-journey-not-observed'
 }
 
 function Initialize-ArcBox07PresentationOracle {
@@ -472,7 +543,13 @@ function Invoke-ArcBox07Once([string]$CheckpointPath, $Context, [string]$Folder,
     [scriptblock]$ReadPresentation, [scriptblock]$RunChecks, [datetimeoffset]$Now = [datetimeoffset]::UtcNow) {
     $output = Join-Path $Folder "$($Context.labInstanceId).json"
     $claim = Join-Path $Folder "$($Context.labInstanceId).started"
-    if ([IO.File]::Exists($output)) { return 'already-reported' }
+    if ([IO.File]::Exists($output)) {
+        $prior = Get-Content -Raw -LiteralPath $output -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($prior.labInstanceId -cne $Context.labInstanceId -or $prior.release -cne $Context.release -or
+            $prior.kind -cne 'arcbox-student-07' -or !$prior.completedUtc -or
+            [datetimeoffset]$prior.completedUtc -gt $Now) { throw 'Foreign or invalid ArcBox 07 local report.' }
+        return 'already-reported'
+    }
     if ([IO.File]::Exists($claim)) { return 'already-claimed' }
     if (!(Test-Path -LiteralPath $CheckpointPath -ErrorAction Stop)) { return 'waiting-worker' }
     $file = Get-Item -LiteralPath $CheckpointPath -Force -ErrorAction Stop
@@ -491,12 +568,14 @@ function Invoke-ArcBox07Once([string]$CheckpointPath, $Context, [string]$Folder,
     if (!(& $CanObserve)) { return 'waiting-session' }
     $null = [IO.Directory]::CreateDirectory($Folder)
     $presentation = & $ReadPresentation $boot $file.LastWriteTimeUtc $Now
-    if ($presentation -cnotin 'ready','failed') {
+    # A driver collecting console evidence can share this existing bounded wait.
+    $awaitingJourney = [IO.File]::Exists((Join-Path $Folder "$($Context.labInstanceId).journey.pending"))
+    if ($presentation -cnotin 'ready','failed' -or $awaitingJourney) {
         # A deferred pass leaves no claim and returns to the existing bounded Scheduler cadence.
         if (Test-ArcBox07PresentationWait (Join-Path $Folder "$($Context.labInstanceId).presentation-wait") $file.LastWriteTimeUtc $Now) {
             return 'waiting-presentation'
         }
-        $presentation = 'timed-out'
+        if ($presentation -cnotin 'ready','failed') { $presentation = 'timed-out' }
     }
     # Reserve once before any probe; an interrupted capture must not rerun learner actions.
     try { $handle = [IO.File]::Open($claim, 'CreateNew', 'Write', 'None') }
@@ -532,42 +611,54 @@ function Invoke-ArcBox07ObservedSession {
         Get-ArcBox07PresentationState (Join-Path $env:LOCALAPPDATA 'ArcBox-Presentation\student07-state.json') $binding $handoff $now
     } {
         param($ready, $output, $presentation)
-        $report = New-ArcBox07Report $profile $context $sessionId $true {
-            param($name,$target,$session)
-            switch ($name) {
-                'windows-shell-profiles' { return Confirm-ArcBox07ShellProfiles }
-                'windows-interactive-presentation' { return Get-ArcBox07PresentationResult $context $session $presentation }
-                { $_ -cin 'arc-initial-state','proxy-initial-service' } {
-                    return Confirm-ArcBox07WorkerBaseline $name $target $ready
-                }
-                'windows-tool-windows' {
-                    $putty = Join-Path $env:ProgramFiles 'PuTTY\putty.exe'
-                    $app = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction Stop | Select-Object -First 1
-                    if (!$app.InstallLocation) { return New-ArcBox07Result not_verified 'student-tool-window-or-close-unverified' }
-                    $terminal = Join-Path $app.InstallLocation 'WindowsTerminal.exe'
-                    if (!(Test-Path -LiteralPath $putty -PathType Leaf) -or !(Test-Path -LiteralPath $terminal -PathType Leaf)) {
-                        return New-ArcBox07Result failed 'student-tool-image-missing'
-                    }
-                    $puttySeen = Confirm-ArcBox07ToolWindow $putty $session
-                    $terminalSeen = Confirm-ArcBox07ToolWindow $terminal $session @('-w','new',(Join-Path $PSHOME 'pwsh.exe'),'-NoProfile')
-                    if ($puttySeen -and $terminalSeen) { return New-ArcBox07Result passed 'student-tool-windows-observed' }
-                    return New-ArcBox07Result not_verified 'student-tool-window-or-close-unverified'
-                }
-                { $_ -in 'ubuntu-student-tty','ubuntu-student-quiet-transfer' } {
-                    return Confirm-ArcBox07Ubuntu $name $target $context
-                }
-                default { Invoke-ArcBox07Probe $name $target $session }
-            }
-        }
-        $sid = $sessionId.ToString([Globalization.CultureInfo]::InvariantCulture)
-        $report.sessionRef = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-            [Text.Encoding]::ASCII.GetBytes("$($context.labInstanceId):$sid"))).ToLowerInvariant()
-        $temp = Join-Path $folder ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
-        try {
-            [IO.File]::WriteAllText($temp, (($report | ConvertTo-Json -Depth 10) + "`n"), [Text.UTF8Encoding]::new($false))
-            [IO.File]::Move($temp, $output, $false)
-        } finally { [IO.File]::Delete($temp) }
+        Write-ArcBox07SessionReport $profile $context $sessionId $ready $output $presentation
     }
+}
+
+function Write-ArcBox07SessionReport($Profile, $Context, [int]$SessionId, $Ready, [string]$OutputPath, [string]$Presentation) {
+    $folder = Split-Path -Parent $OutputPath
+    $snapshot = @{}
+    $sid = $sessionId.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $sessionRef = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::ASCII.GetBytes("$($context.labInstanceId):$sid"))).ToLowerInvariant()
+    $journey = Read-ArcBox07Journey (Join-Path $folder "$($Context.labInstanceId).journey.json") $context $ready $sessionRef
+    $report = New-ArcBox07Report $profile $context $sessionId $true {
+        param($name,$target,$session)
+        switch ($name) {
+            { $_ -cin 'rdp-entry-path','initial-boundary','windows-interactive-tools','sql-student-ssms' } {
+                return Confirm-ArcBox07Journey $name $journey.facts
+            }
+            'windows-shell-profiles' { return Confirm-ArcBox07ShellProfiles }
+            'windows-interactive-presentation' { return Get-ArcBox07PresentationResult $context $session $presentation }
+            { $_ -cin 'arc-initial-state','proxy-initial-service' } {
+                return Confirm-ArcBox07WorkerBaseline $name $target $ready
+            }
+            'windows-tool-windows' {
+                $putty = Join-Path $env:ProgramFiles 'PuTTY\putty.exe'
+                $app = Get-ArcBox07Terminal $snapshot
+                if (!$app.InstallLocation) { return New-ArcBox07Result not_verified 'student-tool-window-or-close-unverified' }
+                $terminal = Join-Path $app.InstallLocation 'WindowsTerminal.exe'
+                if (!(Test-Path -LiteralPath $putty -PathType Leaf) -or !(Test-Path -LiteralPath $terminal -PathType Leaf)) {
+                    return New-ArcBox07Result failed 'student-tool-image-missing'
+                }
+                $puttySeen = Confirm-ArcBox07ToolWindow $putty $session
+                $terminalSeen = Confirm-ArcBox07ToolWindow $terminal $session @('-w','new',(Join-Path $PSHOME 'pwsh.exe'),'-NoProfile')
+                if ($puttySeen -and $terminalSeen) { return New-ArcBox07Result passed 'student-tool-windows-observed' }
+                return New-ArcBox07Result not_verified 'student-tool-window-or-close-unverified'
+            }
+            { $_ -in 'ubuntu-student-tty','ubuntu-student-quiet-transfer','proxy-ssh-entry' } {
+                return Confirm-ArcBox07Ubuntu $name $target $context
+            }
+            default { Invoke-ArcBox07Probe $name $target $session $snapshot }
+        }
+    }
+    $report.sessionRef = $sessionRef
+    if ($journey) { $report.journeySha256 = $journey.sha256 }
+    $temp = Join-Path $folder ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temp, (($report | ConvertTo-Json -Depth 10) + "`n"), [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temp, $OutputPath, $false)
+    } finally { [IO.File]::Delete($temp) }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

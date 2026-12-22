@@ -1235,8 +1235,8 @@ function Write-ArcBoxHostEvent {
         Add-Content -LiteralPath 'C:\ArcBox\Logs\workshop-host-events.jsonl' -Encoding ASCII -Value (
             ConvertTo-Json -InputObject $record -Compress) -ErrorAction Stop
     } catch {
-        if ($State -ne 'failed') { throw }
-        Write-Warning "Could not write legacy failed-stage evidence ($Stage/$Reason). See the surviving journal or task output." -WarningAction Continue
+        # This compatibility log is independent of the structured journal and durable checkpoints.
+        Write-Warning "Legacy event unavailable ($Stage/$State). Check the structured journal." -WarningAction Continue
     }
     if ($script:ArcBoxJournal -and -not $LegacyOnly) {
         $clocks = $script:ArcBoxJournal.clocks
@@ -1408,7 +1408,10 @@ function Initialize-ArcBoxDevLive([string]$Work, $Enable, [string]$StorageAccoun
 }
 
 function ConvertTo-ArcBoxDevLiveEvent($Row, $Live) {
-    if ($Row.script -cnotin 'Bootstrap.ps1','ArcBoxPostReboot.ps1' -or
+    if ($Row.script -ceq 'ArcServersLogonScript.ps1') {
+        if ($Row.stage -cnotin 'servers','guest-access','proxy','arc-connect','arc-features','vhd-images','host-network','packages','identity') { return }
+    } elseif ($Row.script -cnotin 'Bootstrap.ps1','ArcBoxPostReboot.ps1') { return }
+    if (
         $Row.run -cne $Live.run -or $Row.attempt -cne $Live.attempt -or $Row.release -cne $Live.release -or
         $Row.id -cnotmatch '\A[a-f0-9]{32}\z' -or $Row.sequence -lt 1 -or
         $Row.at -cnotmatch '\A[0-9T:.+-]{19,32}Z\z' -or $Row.boot -cnotmatch '\A[0-9T:.+-]{19,32}Z\z') { return }
@@ -1634,11 +1637,11 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = '933857655bafac05c21997111b7047ee2c099f667c4a8e1a6b5f7a0972d7a177'
+            Sha256 = '1b22c0b7b06c84aa0813aecdea9a19cd593fb0e85ccf5d7abc84309b83ce8d54'
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
-            Sha256 = 'e2730249a3239002c8ea6841da052cad826390f0822343b54d5e7cf8922f368e'
+            Sha256 = 'a18a5fc05724cb357e68f971dd047346ee85a838787bb088437d3a7633bd0bfb'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
@@ -1654,7 +1657,7 @@ function Get-ArcBoxScriptPins {
         }
         'Invoke-ArcBoxStudent07.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07.ps1"
-            Sha256 = '8e8c50ea7bae6692e2f5e703e1aac1b49d72c2d1826b4064990b559b6df029a7'
+            Sha256 = '6f5e5a2f328a9716eee8f96a96a9e978f78b7dbc8fae76876e021c52f85b0f61'
         }
         'student07-profile.v1.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v1.json"
@@ -1662,11 +1665,11 @@ function Get-ArcBoxScriptPins {
         }
         'Invoke-ArcBoxStudent07Observed.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07Observed.ps1"
-            Sha256 = '898d00b5633e7b2a1ebafc507f11bf9542e88b70947e39f3c4bca74d9df1630a'
+            Sha256 = 'da049060aab8377d07dee1f42489a1d02856dfdd91981bdf576a9c5d18c35eb9'
         }
         'student07-profile.v2.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v2.json"
-            Sha256 = '7486e8e39c90e8ce5f4f50a46513ea6cb6288769f0ac548daa7a787995b565b3'
+            Sha256 = '61e20363cbc5b055c7e28e0c33233491ec3f50e376bfaf2960852ae6a7aa3a78'
         }
         'testDefenderForSQL.ps1' = @{
             Uri = "${upstream}testDefenderForSQL.ps1"
@@ -2811,6 +2814,10 @@ function Receive-ArcBoxVhd {
             }
         }
         $phase = if ($reuse) { 'existing-image-validation' } else { 'staged-image-validation' }
+        # A foreign disk can be mountable. Never overwrite it or attach it to the new lab.
+        if ($reuse -and -not $ExpectedSha256) {
+            throw 'Cannot reuse an existing workshop disk without a reviewed image hash.'
+        }
         $detail.validationCheck = 'hyper-v'
         if (-not (Test-Path -LiteralPath $candidate -PathType Leaf) -or
             -not (Test-VHD -Path $candidate -ErrorAction Stop)) {
