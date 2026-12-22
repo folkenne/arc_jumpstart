@@ -143,6 +143,13 @@ try {
         preparedBoot=$prepared; state='entry-verified'}
     Write-ArcBoxJournal post-reboot INFO 'Verified SYSTEM startup task and a boot later than Bootstrap preparation.' `
         -Operation 'Verify SYSTEM continuation entry' -Detail $resumeEvidence -Durable -DetailedOnly
+    # A failed Hyper-V continuation must be reportable before any guest work.
+    $deliveryPins = Get-ArcBoxScriptPins -TemplateBaseUrl $artifactBase
+    $deliveryScript = Join-Path $work 'ArcBox.LabDelivery.ps1'
+    Assert-ArcBoxPrivateScript $deliveryScript $deliveryPins['ArcBox.LabDelivery.ps1'].Sha256
+    . $deliveryScript
+    $deliveryBinding = @{runId=[Environment]::GetEnvironmentVariable('ArcBoxRunId','Machine'); attemptId=$attempt;
+        release=$release; workerInstance=$worker.instance; bootUtc=$boot}
     try {
         $hyperVStep = Get-ArcBoxHyperVStep -Work $work -Boot $boot -Resume $true
         Write-ArcBoxJournal post-reboot INFO 'Verified the Hyper-V continuation checkpoint for this boot.' `
@@ -171,12 +178,6 @@ try {
         Write-ArcBoxHostEvent reboot requested
         return
     }
-    $deliveryPins = Get-ArcBoxScriptPins -TemplateBaseUrl $artifactBase
-    $deliveryScript = Join-Path $work 'ArcBox.LabDelivery.ps1'
-    Assert-ArcBoxPrivateScript $deliveryScript $deliveryPins['ArcBox.LabDelivery.ps1'].Sha256
-    . $deliveryScript
-    $deliveryBinding = @{runId=[Environment]::GetEnvironmentVariable('ArcBoxRunId','Machine'); attemptId=$attempt;
-        release=$release; workerInstance=$worker.instance; bootUtc=$boot}
     # Startup can precede vmms; wait only for service readiness, not for a desktop.
     (Get-Service -Name vmms).WaitForStatus('Running', (New-TimeSpan -Minutes 3))
     Assert-ArcBoxPostReboot -PreparedOnBoot $prepared -CurrentBoot $boot -HyperVRunning $true
