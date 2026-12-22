@@ -541,8 +541,10 @@ function Invoke-ArcBox07ObservedSession {
                     return Confirm-ArcBox07WorkerBaseline $name $target $ready
                 }
                 'windows-tool-windows' {
-                    $putty = Join-Path $env:ProgramFiles 'ArcBox PuTTY\putty.exe'
-                    $terminal = Join-Path $env:ProgramFiles 'ArcBox Windows Terminal\WindowsTerminal.exe'
+                    $putty = Join-Path $env:ProgramFiles 'PuTTY\putty.exe'
+                    $app = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction Stop | Select-Object -First 1
+                    if (!$app.InstallLocation) { return New-ArcBox07Result not_verified 'student-tool-window-or-close-unverified' }
+                    $terminal = Join-Path $app.InstallLocation 'WindowsTerminal.exe'
                     if (!(Test-Path -LiteralPath $putty -PathType Leaf) -or !(Test-Path -LiteralPath $terminal -PathType Leaf)) {
                         return New-ArcBox07Result failed 'student-tool-image-missing'
                     }

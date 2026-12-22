@@ -188,8 +188,6 @@ Save-ArcBoxBootstrapArtifact 'ArcBox.Machine.ps1' (Join-Path $work 'ArcBox.Machi
 Receive-ArcBoxPinnedScript $templateBaseUrl 'ArcBox.LabDelivery.ps1' (Join-Path $work 'ArcBox.LabDelivery.ps1')
 . (Join-Path $work 'ArcBox.Machine.ps1')
 Write-ArcBoxJournal artifacts INFO 'Machine package helper loaded; no installer has been dispatched.' -Owner 'ArcBox.Machine.ps1'
-$fallback = 'winget-setup'
-Assert-ArcBoxMachinePackages $options.machinePackages
 $fallback = 'artifact-download'
 $bootMarker = Join-Path $work 'PreparedOnBoot.txt'
 Invoke-ArcBoxOperation artifacts 'Receive pinned script' 'ArcServersLogonScript.ps1' {
@@ -204,7 +202,6 @@ Invoke-ArcBoxOperation artifacts 'Receive pinned script' 'SqlAdvancedThreatProte
 Invoke-ArcBoxOperation artifacts 'Save protected worker inputs' 'Inputs.json' {
     [IO.File]::WriteAllText((Join-Path $work 'Inputs.json'), ([ordered]@{
         disk = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($dataDiskIdBase64))
-        machinePackages = $options.machinePackages
     } | ConvertTo-Json -Depth 6 -Compress))
 }
 # The startup worker is a service task, not a desktop logon.
@@ -496,7 +493,10 @@ namespace ArcBox {
         if (!(Test-Path -LiteralPath $bmp -PathType Leaf)) { return }
         $tests = 'C:\ArcBox\Tests'
         $profile = Join-Path $tests 'arcbox-bginfo-levelup.bgi'
-        $bginfo = Join-Path $env:ProgramFiles 'ArcBoxTools\Bginfo64.exe'
+        $bginfo = Join-Path $env:ProgramFiles 'WinGet\Links\bginfo.exe'
+        if (!(Test-Path -LiteralPath $bginfo -PathType Leaf)) {
+            $bginfo = Join-Path $env:ProgramFiles 'WinGet\Links\Bginfo64.exe'
+        }
         $display = Join-Path $env:LOCALAPPDATA 'ArcBox-Presentation'
         $stamp = Join-Path $display 'applied.txt'
         $background = (Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop' -Name Wallpaper -ErrorAction SilentlyContinue).Wallpaper

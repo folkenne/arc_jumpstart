@@ -87,9 +87,11 @@ namespace ArcBox {
         'windows-shortcuts' {
             $programs = [Environment]::GetFolderPath('CommonPrograms')
             $shell = New-Object -ComObject WScript.Shell
+            $app = Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction Stop | Select-Object -First 1
+            if (!$app.InstallLocation) { return New-ArcBox07Result failed 'shortcut-missing-or-unexpected' }
             $expected = @{
-                'ArcBox - PuTTY.lnk' = (Join-Path $env:ProgramFiles 'ArcBox PuTTY\putty.exe')
-                'ArcBox - Windows Terminal.lnk' = (Join-Path $env:ProgramFiles 'ArcBox Windows Terminal\WindowsTerminal.exe')
+                'ArcBox - PuTTY.lnk' = (Join-Path $env:ProgramFiles 'PuTTY\putty.exe')
+                'ArcBox - Windows Terminal.lnk' = (Join-Path $app.InstallLocation 'WindowsTerminal.exe')
             }
             foreach ($name in $expected.Keys) {
                 $path = Join-Path $programs $name

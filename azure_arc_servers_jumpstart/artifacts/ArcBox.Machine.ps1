@@ -1,141 +1,108 @@
-$script:ArcBoxPackageSpecs = [ordered]@{
-    'Git.Git' = @('exe', 'ProgramFiles\Git\cmd\git.exe')
-    'Microsoft.VisualStudioCode' = @('exe', 'ProgramFiles\Microsoft VS Code\Code.exe')
-    'Microsoft.AzureCLI' = @('msi', 'ProgramFiles\Microsoft SDKs\Azure\CLI2\wbin\az.cmd')
-    'Microsoft.Azure.AZCopy.10' = @('zip', 'ProgramFiles\ArcBoxTools\azcopy.exe')
-    'Microsoft.DotNet.SDK.8' = @('exe', 'ProgramFiles\dotnet\sdk\8.0.428\dotnet.dll')
-    'Microsoft.Sysinternals.BGInfo' = @('zip', 'ProgramFiles\ArcBoxTools\Bginfo64.exe')
-    'FireDaemon.OpenSSL' = @('exe', 'ProgramFiles\FireDaemon OpenSSL 3.5\bin\openssl.exe')
-    'PuTTY.PuTTY' = @('exe', 'ProgramFiles\ArcBox PuTTY\putty.exe')
-    'Microsoft.WindowsTerminal' = @('zip', 'ProgramFiles\ArcBox Windows Terminal\WindowsTerminal.exe')
-}
+# Application policy lives here. WinGet selects the latest applicable release on ArcBox-Client.
+$script:ArcBoxRequiredPackages = @(
+    'Git.Git', 'Microsoft.VisualStudioCode', 'Microsoft.AzureCLI',
+    'Microsoft.Azure.AZCopy.10', 'Microsoft.DotNet.SDK.8', 'FireDaemon.OpenSSL'
+)
+$script:ArcBoxOptionalPackages = @('Microsoft.Sysinternals.BGInfo', 'PuTTY.PuTTY', 'Microsoft.WindowsTerminal')
 
-$script:ArcBoxOptionalPackages = 'PuTTY.PuTTY','Microsoft.WindowsTerminal','Microsoft.Sysinternals.BGInfo'
-
-function Test-ArcBoxMachinePackagePin([string]$Id, $Pin) {
-    $kind = $script:ArcBoxPackageSpecs[$Id][0]
-    return ($null -ne $Pin -and $Pin.uri -is [string] -and $Pin.sha256 -is [string] -and $Pin.installedSha256 -is [string] -and
-        $Pin.uri -cmatch ('\Ahttps://[a-zA-Z0-9][a-zA-Z0-9.-]*/[a-zA-Z0-9_./%+~-]+\.' + $kind + '\z') -and
-        $Pin.sha256 -cmatch '\A[a-f0-9]{64}\z' -and $Pin.installedSha256 -cmatch '\A[a-f0-9]{64}\z' -and
-        ($Id -cne 'PuTTY.PuTTY' -or $Pin.sha256 -ceq $Pin.installedSha256))
-}
-
-# ITPro uses machine packages, not App Installer's per-user alias on Server 2022.
-function Assert-ArcBoxMachinePackages {
-    param($Packages)
-    $names = @($Packages.PSObject.Properties.Name)
-    if ($Packages -isnot [pscustomobject] -or
-        @($names | Where-Object { $_ -cnotin $script:ArcBoxPackageSpecs.Keys }).Count) {
-        Stop-ArcBoxHostStep winget-setup 'Supply the reviewed machine installer set without unknown packages.'
+function Initialize-ArcBoxWinGet {
+    # Under LocalSystem use the supported client module, not the current user's winget.exe alias.
+    if (!(Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
+        Install-PSResource -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -TrustRepository -AuthenticodeCheck -Quiet -ErrorAction Stop
     }
-    foreach ($id in $script:ArcBoxPackageSpecs.Keys) {
-        if ($id -cnotin $script:ArcBoxOptionalPackages -and
-            !(Test-ArcBoxMachinePackagePin $id $Packages.PSObject.Properties[$id].Value)) {
-            Stop-ArcBoxHostStep winget-setup "Missing or invalid installer pin for $id."
-        }
-    }
+    Import-Module Microsoft.WinGet.Client -ErrorAction Stop
 }
 
-function Get-ArcBoxMatchedTool {
-    param([string]$Path, [string]$Hash)
-    $file = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-    if ($file -and -not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
-        if ($actual -ieq $Hash) {
-            return @{ path = $file.FullName; sha256 = $actual.ToLowerInvariant() }
-        }
+function Get-ArcBoxWinGetPackage {
+    param([string]$Id)
+    $found = @(Get-WinGetPackage -Id $Id -MatchOption EqualsCaseInsensitive -Source winget -AcceptSourceAgreements -ErrorAction Stop)
+    if ($found.Count -gt 1 -or ($found.Count -eq 1 -and $found[0].Id -ine $Id)) {
+        throw "Ambiguous installed package for $Id."
+    }
+    if ($found.Count) { return $found[0] }
+}
+
+function Write-ArcBoxToolInventory {
+    param([string]$Id,[string]$OperationId,[string]$Presence,[string]$Status,$Package)
+    $version = $null
+    if ($Presence -eq 'installed') {
+        try {
+            $value = [string]$Package.InstalledVersion
+            if ($value -cmatch '\A[0-9][A-Za-z0-9._+~-]{0,79}\z') { $version = $value }
+        } catch { Write-Verbose "No version metadata for $Id." }
+    }
+    $headline = "$Id / $Status / $Presence"
+    if ($version) { $headline += " / $version" }
+    Write-ArcBoxJournal packages INFO $headline -Owner 'ArcBoxPostReboot.ps1' -DetailedOnly -Detail @{
+        action='inventory'; package=$Id; operationId=$OperationId; presence=$Presence
+        installedVersion=$version; installationStatus=$Status
     }
 }
 
-function Write-ArcBoxMachinePackageEvent {
-    param([string]$Id, [string]$Event, [hashtable]$Measured, [Nullable[long]]$ElapsedMs)
-    Write-Host ('ArcBoxMachinePackage ' + ([ordered]@{
-        utc = [DateTime]::UtcNow.ToString('o')
-        id = $Id
-        event = $Event
-        measured = $Measured
-    } | ConvertTo-Json -Compress))
-    $severity = if ($Event -eq 'installer-exit' -and $Measured.code -notin 0,3010) { 'ERROR' }
-        elseif ($Event -eq 'installer-exit' -and $Measured.code -eq 3010) { 'WARNING' } else { 'INFO' }
-    $headline = switch ($Event) {
-        'installer-exit' {
-            if ($Measured.code -in 1641,3010) { "$Id installer returned native exit $($Measured.code) and requested or initiated a reboot. The worker will stop before further package dispatch." }
-            elseif ($Measured.code -ne 0) { "$Id installer failed with native exit $($Measured.code); inspect the package record and worker transcript before retrying." }
-            else { "$Id installer returned native exit 0; installed-file verification is separate." }
-        }
-        'destination-verified' { "$Id installed file matched its required digest." }
-        'skipped-existing' { "$Id installation skipped: the existing file matched its required digest." }
-        default { "$Id $Event requested; outcome not yet verified." }
-    }
-    $inventory = $Event -cin 'destination-verified','skipped-existing'
-    $student = if ($inventory) {
-        $version = $null
-        try { $version = Get-ArcBoxMachinePackageVersion $Id $Measured.path }
-        catch { Write-Verbose "Installed version probe failed for $Id; no version reported." }
-        $observed = if ($version) { "Installed version: $version." } else { 'Installed version not observed.' }
-        "$headline $observed"
-    } elseif ($Event -eq 'installer-exit' -and $Measured.code -in 1641,3010) {
-        "$Id installer requires a restart. Further package setup is paused; check the administrator event before resuming."
-    } elseif ($severity -eq 'ERROR') {
-        "$Id installer did not complete. Check the administrator event before resuming."
-    } else { $headline }
-    # Only the known digests and native exit travel to the structured administrator record.
-    Write-ArcBoxJournal packages $severity $headline -Owner 'ArcBox.Machine.ps1' -ElapsedMs $ElapsedMs `
-        -Detail @{package=$Id; action=$Event; nativeExit=$Measured.code; installerSha256=$Measured.assetSha256; installedSha256=$Measured.sha256} `
-        -DetailedOnly:($severity -eq 'INFO') -Milestone:($severity -eq 'WARNING') -StudentHeadline $student
-}
-
-function Get-ArcBoxMachinePackageVersion {
-    param([string]$Id,[string]$VerifiedPath)
-    switch -CaseSensitive ($Id) {
-        'Git.Git' { Get-ArcBoxToolVersion $VerifiedPath '--version' '\Agit version (?<version>[0-9A-Za-z.+~-]+)\z' }
-        'Microsoft.Azure.AZCopy.10' { Get-ArcBoxToolVersion $VerifiedPath '--version' '\Aazcopy version (?<version>[0-9A-Za-z.+~-]+)\z' }
-        'FireDaemon.OpenSSL' { Get-ArcBoxToolVersion $VerifiedPath 'version' '\AOpenSSL (?<version>[0-9A-Za-z.+~-]+)(?: [^\r\n]*)?\z' }
-        'Microsoft.AzureCLI' {
-            # az.cmd is a launcher, not a version source. Read the bundled distribution metadata.
-            $site = Join-Path (Split-Path -Parent (Split-Path -Parent $VerifiedPath)) 'Lib\site-packages'
-            $dist = @(Get-ChildItem -LiteralPath $site -Directory -Filter 'azure_cli-*.dist-info' -ErrorAction Stop)
-            if ($dist.Count -ne 1) { return }
-            $headers = @(Get-Content -LiteralPath (Join-Path $dist[0].FullName 'METADATA') -TotalCount 20 -ErrorAction Stop)
-            $versions = @($headers | Where-Object { $_ -clike 'Version: *' })
-            if ('Name: azure-cli' -cin $headers -and $versions.Count -eq 1) {
-                Get-ArcBoxVersionToken $versions[0].Substring(9)
+function Install-ArcBoxMachinePackage {
+    param([string]$Id)
+    Invoke-ArcBoxOperation packages 'Prepare machine software' $Id -DetailedOnly -Optional:($Id -cin $script:ArcBoxOptionalPackages) -Command {
+        $operationId = $op.operationId
+        $status = 'failed'
+        $presence = 'unknown'
+        $current = $null
+        try {
+            $before = Get-ArcBoxWinGetPackage $Id
+            if ($before -and !$before.IsUpdateAvailable) {
+                $current = $before
+                $status = 'already-present'
+                $presence = 'installed'
+            } else {
+                $options = @{
+                    Id=$Id; Source='winget'; MatchOption='EqualsCaseInsensitive'; Mode='Silent'
+                    Scope='SystemOrUnknown'; AcceptSourceAgreements=$true; AcceptPackageAgreements=$true; ErrorAction='Stop'
+                }
+                if ($Id -eq 'Microsoft.VisualStudioCode') { $options.Scope = 'System' }
+                if ($before) { $result = Update-WinGetPackage @options }
+                else { $result = Install-WinGetPackage @options }
+                if ($result.RebootRequired -or $result.InstallerErrorCode -in 1641,3010) {
+                    Stop-ArcBoxHostStep machine-reboot-required "WinGet reported a restart for $Id."
+                }
+                if (!$result -or $result.Status -ne 'Ok') {
+                    Stop-ArcBoxHostStep winget-setup "WinGet failed for $Id ($($result.Status), $($result.InstallerErrorCode))."
+                }
+                $current = Get-ArcBoxWinGetPackage $Id
+                if (!$current) {
+                    $presence = 'absent'
+                    Stop-ArcBoxHostStep winget-setup "$Id was not found after WinGet completed."
+                }
+                $presence = 'installed'
+                $status = if (!$before) { 'installed' }
+                    elseif ($current.IsUpdateAvailable -eq $false) { 'updated' }
+                    else { 'unknown' }
             }
+        } finally {
+            try {
+                if ($presence -eq 'unknown') {
+                    try {
+                        $current = Get-ArcBoxWinGetPackage $Id
+                        $presence = if ($current) { 'installed' } else { 'absent' }
+                    } catch { $presence = 'unknown' }
+                }
+                Write-ArcBoxToolInventory $Id $operationId $presence $status $current
+            } catch { Write-Warning "Software inventory unavailable for $Id." }
         }
-        'PuTTY.PuTTY' {
-            $product = [Diagnostics.FileVersionInfo]::GetVersionInfo($VerifiedPath).ProductVersion
-            if ($product -cmatch '\ARelease (?<version>[0-9.]+)\z') { Get-ArcBoxVersionToken $Matches['version'] }
-        }
-        { $_ -cin 'Microsoft.VisualStudioCode','Microsoft.DotNet.SDK.8','Microsoft.Sysinternals.BGInfo','Microsoft.WindowsTerminal' } {
-            Get-ArcBoxVersionToken ([Diagnostics.FileVersionInfo]::GetVersionInfo($VerifiedPath).ProductVersion)
+        if ($Id -eq 'PuTTY.PuTTY') {
+            Set-ArcBoxDesktopToolShortcut 'PuTTY' (Join-Path $env:ProgramFiles 'PuTTY\putty.exe')
+        } elseif ($Id -eq 'Microsoft.WindowsTerminal') {
+            $app = Get-AppxPackage -AllUsers -Name Microsoft.WindowsTerminal -ErrorAction Stop |
+                Where-Object { !$_.IsFramework -and $_.InstallLocation } | Select-Object -First 1
+            if (!$app) { Stop-ArcBoxHostStep winget-setup 'Windows Terminal package was not provisioned.' }
+            Set-ArcBoxDesktopToolShortcut 'Windows Terminal' (Join-Path $app.InstallLocation 'WindowsTerminal.exe')
         }
     }
 }
 
-function Save-ArcBoxMachineAsset {
-    param([string]$Uri, [string]$Path)
-    if ($PSVersionTable.PSEdition -cne 'Core') {
-        throw 'Installer downloads require PowerShell 7 for HTTPS redirect protection.'
+function Install-ArcBoxMachinePackages {
+    Initialize-ArcBoxWinGet
+    foreach ($id in ($script:ArcBoxRequiredPackages + $script:ArcBoxOptionalPackages)) {
+        Install-ArcBoxMachinePackage -Id $id
     }
-    Invoke-WebRequest -Uri $Uri -OutFile $Path -MaximumRedirection 5 -TimeoutSec 300 -ErrorAction Stop
-}
-
-function Get-ArcBoxDesktopToolFiles {
-    param([string]$Root)
-    $folder = Get-Item -LiteralPath $Root -ErrorAction Stop
-    if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Stop-ArcBoxHostStep winget-setup 'Desktop tool directory is not a regular directory.'
-    }
-    $map = @{}
-    foreach ($entry in Get-ChildItem -LiteralPath $Root -Recurse -Force -ErrorAction Stop) {
-        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            Stop-ArcBoxHostStep winget-setup 'Desktop tool directory contains a reparse point.'
-        }
-        if (-not $entry.PSIsContainer) {
-            $map[$entry.FullName.Substring($folder.FullName.Length + 1)] = (Get-FileHash -LiteralPath $entry.FullName).Hash
-        }
-    }
-    $map
 }
 
 function Set-ArcBoxDesktopToolShortcut {
@@ -159,137 +126,6 @@ function Set-ArcBoxDesktopToolShortcut {
     if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or $observed.TargetPath -ine $Expected -or $observed.Arguments) {
         Stop-ArcBoxHostStep winget-setup "Shared Start menu shortcut for $Display did not verify."
     }
-}
-
-function Install-ArcBoxDesktopTool {
-    param([string]$Id,[string]$Asset,[string]$Expected,[string]$Hash,[string]$Work)
-    $display = if ($Id -eq 'PuTTY.PuTTY') { 'PuTTY' } else { 'Windows Terminal' }
-    if (-not [Environment]::Is64BitProcess -or
-        ($Id -ceq 'Microsoft.WindowsTerminal' -and [Environment]::OSVersion.Version.Build -lt 19041)) {
-        Stop-ArcBoxHostStep winget-setup "$display requires the reviewed x64 Windows host and a compatible build."
-    }
-    $destination = Split-Path -Parent $Expected
-    $scratch = Join-Path $Work "$Id-$([guid]::NewGuid().ToString('N'))"
-    [void][IO.Directory]::CreateDirectory($scratch)
-    try {
-        $leaf = Split-Path -Leaf $Expected
-        if ($Id -eq 'Microsoft.WindowsTerminal') {
-            Expand-Archive -LiteralPath $Asset -DestinationPath $scratch -ErrorAction Stop
-            $roots = @(Get-ChildItem -LiteralPath $scratch -Directory -Force)
-            if ($roots.Count -ne 1 -or $roots[0].Name -cnotmatch '\Aterminal-[0-9.]+\z') {
-                Stop-ArcBoxHostStep winget-setup 'Unexpected Windows Terminal archive layout.'
-            }
-            $payload = $roots[0].FullName
-        } else {
-            $payload = Join-Path $scratch 'putty'
-            [void][IO.Directory]::CreateDirectory($payload)
-            Copy-Item -LiteralPath $Asset -Destination (Join-Path $payload $leaf) -ErrorAction Stop
-        }
-        $binary = Join-Path $payload $leaf
-        if (-not (Get-ArcBoxMatchedTool $binary $Hash) -or (Get-AuthenticodeSignature -FilePath $binary).Status -ne 'Valid') {
-            Stop-ArcBoxHostStep winget-setup "Unverified desktop tool: $display."
-        }
-        $staged = Get-ArcBoxDesktopToolFiles $payload
-        $reused = Test-Path -LiteralPath $destination
-        if (-not $reused) {
-            Protect-ArcBoxDirectory -Path $payload -LabRead
-            [IO.Directory]::Move($payload, $destination)
-        }
-        $installed = Get-ArcBoxDesktopToolFiles $destination
-        if ($installed.Count -ne $staged.Count -or
-            @($staged.Keys | Where-Object { !$installed.ContainsKey($_) -or $installed[$_] -cne $staged[$_] }).Count) {
-            Stop-ArcBoxHostStep winget-setup "$display files do not match the reviewed package; the destination was not overwritten."
-        }
-        Set-ArcBoxDesktopToolShortcut $display $Expected
-        Write-ArcBoxMachinePackageEvent $Id $(if ($reused) {'skipped-existing'} else {'destination-verified'}) `
-            @{path=$Expected; sha256=$Hash}
-        Write-ArcBoxJournal packages INFO "${display}: shared Start menu shortcut verified. Launch in the student account is not verified." `
-            -Owner 'ArcBox.Machine.ps1' -DetailedOnly -Durable
-    } finally {
-        try { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop }
-        catch { Write-ArcBoxJournal packages WARNING 'Could not remove temporary desktop tool files; see the administrator event.' -Failure $_ -DetailedOnly }
-    }
-}
-
-function Install-ArcBoxMachinePackage {
-    param([string]$Id, $Pin, [string]$Work)
-    Invoke-ArcBoxOperation packages 'Prepare machine software' $Id -DetailedOnly -Optional:($Id -cin $script:ArcBoxOptionalPackages) -Command {
-        if (!(Test-ArcBoxMachinePackagePin $Id $Pin)) {
-            Stop-ArcBoxHostStep winget-setup "Missing or invalid installer pin for $Id; no download or installation was attempted."
-        }
-        $packageClock = [Diagnostics.Stopwatch]::StartNew()
-        $kind, $relative = $script:ArcBoxPackageSpecs[$id]
-        $base, $leaf = $relative -split '\\', 2
-        $expected = Join-Path ([Environment]::GetEnvironmentVariable($base)) $leaf
-        $installed = Get-ArcBoxMatchedTool $expected $pin.installedSha256
-        $desktopTool = $id -cin 'PuTTY.PuTTY','Microsoft.WindowsTerminal'
-        if ($installed -and -not $desktopTool) {
-            Write-ArcBoxMachinePackageEvent $id skipped-existing $installed
-            return
-        }
-        $asset = Join-Path $Work "$id.$kind"
-        try {
-            Save-ArcBoxMachineAsset -Uri $pin.uri -Path $asset
-        } catch { Stop-ArcBoxHostStep winget-setup "Could not retrieve the reviewed installer for $id." }
-        $assetHash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($assetHash -cne $pin.sha256) {
-            Stop-ArcBoxHostStep winget-setup "Installer digest mismatch for $id."
-        }
-        if ($desktopTool) {
-            Install-ArcBoxDesktopTool $id $asset $expected $pin.installedSha256 $Work
-            Remove-Item -LiteralPath $asset -Force
-            return
-        }
-        if ($kind -eq 'zip') {
-            $expanded = Join-Path $Work "$id-expanded"
-            Expand-Archive -LiteralPath $asset -DestinationPath $expanded -Force
-            $binary = @(Get-ChildItem -LiteralPath $expanded -Recurse -File -Filter (Split-Path -Leaf $expected))
-            if ($binary.Count -ne 1 -or (Get-AuthenticodeSignature -FilePath $binary[0].FullName).Status -ne 'Valid' -or
-                -not (Get-ArcBoxMatchedTool $binary[0].FullName $pin.installedSha256)) {
-                Stop-ArcBoxHostStep winget-setup "The signed tool in $id did not match the reviewed installed digest."
-            }
-            Write-ArcBoxMachinePackageEvent $id copy-start @{ assetSha256 = $assetHash }
-            New-Item -ItemType Directory -Path (Split-Path -Parent $expected) -Force | Out-Null
-            Copy-Item -LiteralPath $binary[0].FullName -Destination $expected
-        } else {
-            if ((Get-AuthenticodeSignature -FilePath $asset).Status -ne 'Valid') {
-                Stop-ArcBoxHostStep winget-setup "Installer signature invalid for $id."
-            }
-            Write-ArcBoxMachinePackageEvent $id installer-start @{ assetSha256 = $assetHash }
-            $installerClock = [Diagnostics.Stopwatch]::StartNew()
-            if ($kind -eq 'msi') {
-                $proc = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList ('/i "{0}" /qn /norestart ALLUSERS=1' -f $asset) -Wait -PassThru
-            } else {
-                $flags = switch ($id) {
-                    'Git.Git' { '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES /SP- /ALLUSERS' }
-                    'Microsoft.VisualStudioCode' { '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES /SP- /ALLUSERS /MERGETASKS=desktopicon,!runcode' }
-                    'Microsoft.DotNet.SDK.8' { '/install /quiet /norestart' }
-                    'FireDaemon.OpenSSL' { '/exenoui /qn /norestart REBOOT=ReallySuppress ADJUSTSYSTEMPATHENV=yes' }
-                }
-                $proc = Start-Process -FilePath $asset -ArgumentList $flags -Wait -PassThru
-            }
-            Write-ArcBoxMachinePackageEvent $id installer-exit @{ code = $proc.ExitCode } $installerClock.ElapsedMilliseconds
-            if ($proc.ExitCode -in 1641,3010) {
-                Stop-ArcBoxHostStep machine-reboot-required "Installer for $id requested or started a reboot; do not dispatch downstream work."
-            }
-            if ($proc.ExitCode -ne 0) { Stop-ArcBoxHostStep winget-setup "Installer for $id returned $($proc.ExitCode)." }
-        }
-        $installed = Get-ArcBoxMatchedTool $expected $pin.installedSha256
-        if (-not $installed) {
-            Stop-ArcBoxHostStep winget-setup "Installed machine tool for $id did not match the reviewed bytes."
-        }
-        Write-ArcBoxMachinePackageEvent $id destination-verified $installed $packageClock.ElapsedMilliseconds
-        Remove-Item -LiteralPath $asset -Force
-    }
-}
-
-function Install-ArcBoxMachinePackages {
-    param($Packages, [string]$Work)
-    Assert-ArcBoxMachinePackages $Packages
-    foreach ($id in $script:ArcBoxPackageSpecs.Keys) {
-        Install-ArcBoxMachinePackage -Id $id -Pin $Packages.PSObject.Properties[$id].Value -Work $Work
-    }
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ";$env:ProgramFiles\ArcBoxTools"
 }
 
 function Set-ArcBoxHyperVHost {

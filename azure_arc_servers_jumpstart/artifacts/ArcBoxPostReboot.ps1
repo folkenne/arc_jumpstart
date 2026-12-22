@@ -189,13 +189,12 @@ try {
     $sqlModule = 'C:\ArcBox\SqlAdvancedThreatProtectionShell.psm1'
     # Revalidate the attachment and already-prepared drive before doing any guest work.
     Initialize-ArcBoxDataDrive -ExpectedId $inputFile.disk -VerifyOnly
-    Assert-ArcBoxMachinePackages $inputFile.machinePackages
     Write-ArcBoxHostEvent post-reboot start
     Write-ArcBoxJournal post-reboot INFO 'Reviewed SYSTEM worker instance started on this boot.' `
         -Operation 'SYSTEM worker instance' -Detail $worker -DetailedOnly -Durable
     Invoke-ArcBoxCheckpoint $work dsc-common winget-setup {
         Invoke-ArcBoxLoggedScript 'ArcBox.Machine.ps1' 'Packages' {
-            Install-ArcBoxMachinePackages -Packages $inputFile.machinePackages -Work $work
+            Install-ArcBoxMachinePackages
         }
     }
     Invoke-ArcBoxCheckpoint $work dsc-itpro dsc-config {
@@ -212,7 +211,7 @@ try {
     catch { Write-Verbose 'OpenSSH Client version probe failed.' }
     $sshEvidence = if ($sshVersion) { "Installed version: $sshVersion." } else { 'Installed version not observed.' }
     Write-ArcBoxJournal features INFO "Windows OpenSSH Client executable is present after reboot. $sshEvidence" -DetailedOnly -Durable
-    $env:Path = "$openSsh;" + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ";$env:ProgramFiles\ArcBoxTools"
+    $env:Path = "$openSsh;" + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ";$env:ProgramFiles\WinGet\Links"
     $prepareWorkbook = {
         Invoke-ArcBoxCheckpoint $work workbook workbook {
             Invoke-ArcBoxLoggedScript 'MonitorWorkbookLogonScript.ps1' 'Workbook setup' {

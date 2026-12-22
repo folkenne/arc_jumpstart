@@ -150,7 +150,7 @@ $script:ArcBoxHostReasons = @{
     'windows-features' = 'Inspect Windows feature installation and servicing state.'
     'task-register' = 'Check task registration, account and verified pwsh path.'
     'reboot-pending' = 'Wait for the prepared Hyper-V reboot before dispatching lab setup.'
-    'winget-setup' = 'Check reviewed machine installer pins, exit codes and installed tools.'
+    'winget-setup' = 'Check the WinGet package result and installed applications.'
     'machine-reboot-required' = 'Inspect the installer and servicing state before any approved recovery reboot.'
     'dsc-config' = 'Check the required machine configuration and observed Hyper-V state.'
     'checkpoint' = 'Inspect the saved attempt; do not replay an interrupted mutating phase.'
@@ -606,7 +606,8 @@ function Invoke-ArcBoxOperation {
     catch {
         $failure = $_
         $cause = $failure.Exception.GetBaseException()
-        if ($Optional -and !$failure.Exception.Data['ArcBoxDurableJournalFailure'] -and !$cause.Data['ArcBoxDurableJournalFailure']) {
+        if ($Optional -and $failure.Exception.Data['ArcBoxReason'] -ne 'machine-reboot-required' -and
+            $cause.Data['ArcBoxReason'] -ne 'machine-reboot-required' -and !$failure.Exception.Data['ArcBoxDurableJournalFailure'] -and !$cause.Data['ArcBoxDurableJournalFailure']) {
             Write-ArcBoxJournal $Stage WARNING "$Action failed for $Target; provisioning continues." -Operation $Action `
                 -Failure $failure -Milestone -LabImpact 'This optional operation does not block delivery.' `
                 -Detail @{operationId=$op.operationId; target=$Target; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult}
@@ -1247,7 +1248,7 @@ function Write-ArcBoxHostEvent {
             bootstrap='Client Bootstrap'; disk='Lab data drive'; powershell='PowerShell 7'
             modules='PowerShell dependencies'; artifacts='Lab artifact staging'; features='Windows and Hyper-V features'
             tasks='SYSTEM and presentation task registration'; reboot='Hyper-V host reboot'
-            performance='Host sampler'; 'post-reboot'='SYSTEM provisioning'; 'dsc-common'='Pinned machine packages'
+            performance='Host sampler'; 'post-reboot'='SYSTEM provisioning'; 'dsc-common'='WinGet machine applications'
             'dsc-itpro'='Hyper-V configuration'; servers='Nested guest setup'; workbook='Workbook setup'
             'guest-access'='Nested guest access'; proxy='Proxy setup'; 'arc-connect'='Baseline Arc connections'; 'arc-features'='Baseline Arc features'
         }[$Stage]
@@ -1328,9 +1329,9 @@ function Read-ArcBoxMetadataJson {
 function Assert-ArcBoxSuccessorOptions {
     param([pscustomobject]$Options)
     if ($null -eq $Options -or @($Options.PSObject.Properties | Where-Object {
-            $_.Name -cnotin 'machinePackages','performance','runId','devLiveBlob'
+            $_.Name -cnotin 'performance','runId','devLiveBlob'
         }).Count) {
-        Stop-ArcBoxHostStep artifact-pin 'Unexpected bootstrap option; use only the reviewed machine-package and run settings.'
+        Stop-ArcBoxHostStep artifact-pin 'Unexpected bootstrap option; use only the reviewed run settings.'
     }
 }
 
@@ -1653,7 +1654,7 @@ function Get-ArcBoxScriptPins {
         }
         'Invoke-ArcBoxStudent07.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07.ps1"
-            Sha256 = 'a0b1023e9a5e3081ea2d15571dbcb9c00cfdc07736ea712bf4253de599e2399e'
+            Sha256 = '8e8c50ea7bae6692e2f5e703e1aac1b49d72c2d1826b4064990b559b6df029a7'
         }
         'student07-profile.v1.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v1.json"
@@ -1661,7 +1662,7 @@ function Get-ArcBoxScriptPins {
         }
         'Invoke-ArcBoxStudent07Observed.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/Invoke-ArcBoxStudent07Observed.ps1"
-            Sha256 = '81073dc39b2c2dad7ac8d0103d2945a4e91116de210abc04ec19f96be9b1cb78'
+            Sha256 = '898d00b5633e7b2a1ebafc507f11bf9542e88b70947e39f3c4bca74d9df1630a'
         }
         'student07-profile.v2.json' = @{
             Uri = "${TemplateBaseUrl}artifacts/student07-profile.v2.json"
@@ -2078,7 +2079,7 @@ function Initialize-ArcBoxDataDrive {
 
 function Get-ArcBoxPowerShellRelease {
     @{
-        approvedVersions = @('7.6.10','7.6.11')
+        minimumVersion = [version]'7.5.0'
         installVersion = '7.6.11'
         installerSha256 = '630c66f5d33cc658b30a3d1df597da9a02324a8704f4a912d20a99a09ab9db87'
     }
@@ -2089,7 +2090,7 @@ function Get-ArcBoxMachinePowerShellPath {
 }
 
 function Test-ArcBoxPowerShellRuntime([string]$Version, [string]$Architecture, [string]$Executable) {
-    $Version -cin (Get-ArcBoxPowerShellRelease).approvedVersions -and
+    $Version -cmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -and [version]$Version -ge (Get-ArcBoxPowerShellRelease).minimumVersion -and
         $Architecture -ceq 'X64' -and $Executable -ieq (Get-ArcBoxMachinePowerShellPath)
 }
 
@@ -2110,7 +2111,7 @@ function Assert-ArcBoxPowerShellPublisher([string]$Path) {
     }
 }
 
-function Get-ArcBoxMachinePowerShellVersion([string]$Path) {
+function Get-ArcBoxMachinePowerShellVersion([string]$Path, [switch]$Inspect) {
     if ($Path -ine (Get-ArcBoxMachinePowerShellPath)) { throw 'Unexpected machine-wide PowerShell path.' }
     $exe = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($exe -isnot [IO.FileInfo] -or $exe.Attributes -band [IO.FileAttributes]::ReparsePoint -or
@@ -2123,6 +2124,7 @@ function Get-ArcBoxMachinePowerShellVersion([string]$Path) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
     $version = Get-ArcBoxToolVersion $Path "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded" `
         '\A(?<version>[0-9]+\.[0-9]+\.[0-9]+)\|X64\z' -TimeoutMilliseconds 30000
+    if ($Inspect -and $version) { return $version }
     if (!(Test-ArcBoxPowerShellRuntime $version 'X64' $exe.FullName)) { throw 'Installed PowerShell failed the reviewed x64 runtime probe.' }
     $version
 }
@@ -2213,12 +2215,16 @@ function Install-ArcBoxPowerShell {
     if ($Executable -ine (Get-ArcBoxMachinePowerShellPath)) { Stop-ArcBoxHostStep ps-probe 'Unexpected machine-wide PowerShell path.' }
     $installed = Test-Path -LiteralPath $Executable -ErrorAction Stop
     if ($installed) {
-        try { $observedVersion = Get-ArcBoxMachinePowerShellVersion $Executable }
+        try { $observedVersion = Get-ArcBoxMachinePowerShellVersion $Executable -Inspect }
         catch {
             Write-ArcBoxJournal powershell ERROR 'Existing PowerShell failed verification; no replacement was attempted.' -Failure $_ -Durable
             Stop-ArcBoxHostStep ps-existing 'Existing PowerShell is not a verified provisioning runtime; no downgrade attempted.'
         }
-        Write-ArcBoxJournal powershell INFO "Existing PowerShell engine version $observedVersion verified and reused." -Milestone -Durable
+        if (Test-ArcBoxPowerShellRuntime $observedVersion 'X64' $Executable) {
+            Write-ArcBoxJournal powershell INFO "Existing PowerShell engine version $observedVersion verified and reused." -Milestone -Durable
+            return
+        }
+        $installed = $false
     }
     $msi = "$RecoveryMsi.$([guid]::NewGuid().ToString('N')).msi"
     $phase = 'ps-download'
@@ -2247,8 +2253,8 @@ function Install-ArcBoxPowerShell {
             } -Version $version
             $phase = 'ps-probe'
             Invoke-ArcBoxOperation powershell 'Verify installed engine' 'PowerShell 7' {
-                if ((Get-ArcBoxMachinePowerShellVersion $Executable) -cne $version) { throw 'Fresh PowerShell installation did not start the pinned MSI version.' }
-            } -Version $version
+                $op.version = Get-ArcBoxMachinePowerShellVersion $Executable
+            }
         }
         $phase = 'ps-download'
         Invoke-ArcBoxOperation powershell 'Retain recovery installer' 'PowerShell MSI' {
