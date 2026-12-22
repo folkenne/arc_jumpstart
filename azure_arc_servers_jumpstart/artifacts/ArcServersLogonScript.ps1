@@ -616,12 +616,14 @@ function Start-ArcBoxUbuntuMaintenance {
     try {
         $job = Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ArgumentList $queueInitial -ScriptBlock {
             param([bool]$Queue)
+            $ErrorActionPreference = 'Stop'
             $PSNativeCommandUseErrorActionPreference = $false
+            # systemctl enable reports created symlinks on stderr even on success.
             & sudo -n /usr/bin/python3 -I -B /var/lib/arcbox-provisioning/arcbox_apt.py `
-                configure-maintenance /var/lib/arcbox-provisioning
+                configure-maintenance /var/lib/arcbox-provisioning 2>$null
             if ($LASTEXITCODE -ne 0) { throw "Ubuntu maintenance configuration failed (exit $LASTEXITCODE)." }
             if ($Queue) {
-                & sudo -n /usr/bin/systemctl --no-block start arcbox-maintenance.service
+                & sudo -n /usr/bin/systemctl --no-block start arcbox-maintenance.service 2>$null
                 if ($LASTEXITCODE -ne 0) { throw "Ubuntu maintenance request failed (exit $LASTEXITCODE)." }
             }
         }

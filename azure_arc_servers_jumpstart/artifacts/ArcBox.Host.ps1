@@ -1013,6 +1013,7 @@ function Write-ArcBoxGuestConnection {
     $level = if ($detail.status -eq 'Connected' -and $detail.residentIdentity -eq 'Matched') {'INFO'} else {'WARNING'}
     Write-ArcBoxJournal "$Stage connection" $level "${Stage}: $observation$when$identitySummary" -Owner $Name -Operation 'azcmagent show' -Milestone `
         -LastConfirmed 'Read-only guest evidence; this does not override the registration result.' -Detail $detail -ElapsedMs $clock.ElapsedMilliseconds
+    $detail.residentIdentity
 }
 
 function Invoke-ArcBoxGuestInstaller {
@@ -1031,6 +1032,7 @@ function Invoke-ArcBoxGuestInstaller {
     $last = 'Invocation requested. The installer did not return a verified status.'
     $windowsHelper = $Name -ceq 'installArcAgent.ps1'
     $registrationError = $null
+    $residentIdentity = $null
     $target = $wait = $package = $portal = $null
     $reason = 'arc-onboarding'
     try {
@@ -1167,10 +1169,13 @@ function Invoke-ArcBoxGuestInstaller {
                 else { 'Check the linked administrator event and guest evidence. Cause not confirmed here.' })
     }
     if ($ReadStatus) {
-        try { Write-ArcBoxGuestConnection $Name $Stage $Transport $GuestLog $ReadStatus ($detail.registration -eq 'Succeeded') $Guest $Group $Subscription $Tenant }
+        try { $residentIdentity = Write-ArcBoxGuestConnection $Name $Stage $Transport $GuestLog $ReadStatus ($detail.registration -eq 'Succeeded') $Guest $Group $Subscription $Tenant }
         catch { Write-ArcBoxJournal "$Stage connection" WARNING 'Connection Unverified: the client could not record the guest status. Check the guest agent log.' -Owner $Name -Failure $_ }
     }
     if ($registrationError) { throw $registrationError }
+    if ($residentIdentity -ceq 'Mismatch') {
+        Stop-ArcBoxHostStep arc-inventory 'The guest agent reported a different Azure resource or tenant. Do not configure this machine.'
+    }
 }
 
 function Invoke-ArcBoxGuestRegistration {
@@ -1179,7 +1184,7 @@ function Invoke-ArcBoxGuestRegistration {
     try { & $Action | Out-Null; return $null }
     catch {
         if (-not $_.Exception.Data['ArcBoxIncidentId']) {
-            Write-ArcBoxJournal arc-connect WARNING "${Guest}: Arc registration could not be completed." `
+            Write-ArcBoxJournal arc-connect WARNING "${Guest}: Arc registration could not be verified." `
                 -Failure $_ -ElapsedMs $clock.ElapsedMilliseconds -Milestone -Durable `
                 -Detail @{target=$Guest; outcome='registration-unverified'; nonBlocking=$true} `
                 -LastConfirmed 'Guest preparation completed; Arc registration was not verified.' `
@@ -2386,7 +2391,6 @@ function Get-ArcBoxHyperVStep {
     Write-ArcBoxJournal features INFO "Servicing and BCD state $when. WMI flags are diagnostic only." `
         -Operation 'Check Hyper-V servicing' -Detail @{boot=$Boot; servicing=$servicing; bcd=$bcd; wmi=$wmi} -DetailedOnly -Durable
     $servicingPending = $servicing.Values -contains $true
-    $bcdWriteRequired = $bcd.effective -ne 'Auto'
     if ($servicingPending) {
         if ($Resume) { throw 'Servicing still requires a restart after the permitted servicing reboot.' }
         $servicingIntent = @{phase='servicing';boot=$Boot;untilUtc=$until.ToString('o')}
@@ -2394,10 +2398,11 @@ function Get-ArcBoxHyperVStep {
         Write-ArcBoxJournal reboot INFO 'Hyper-V installation and any BCD change are deferred until servicing has restarted.' -Durable
         return 'servicing-reboot'
     }
-    if ($Resume -and $intent.phase -ceq 'bcd' -and ($bcdWriteRequired -or $bcd.entries[0].value -cne 'Auto')) {
+    if ($Resume -and $intent.phase -ceq 'bcd' -and ($bcd.effective -ne 'Auto' -or $bcd.entries[0].value -ne 'Auto')) {
         throw 'BCD Auto is not verified after the permitted BCD reboot.'
     }
-    if (!$bcdWriteRequired) { return 'install' }
+    # Leave an unset launch type to native Hyper-V setup. Only an effective Off needs the BCD workaround.
+    if ($bcd.effective -ne 'Off') { return 'install' }
     if (Test-Path -LiteralPath $bcdDone) { throw 'Unexpected BCD write receipt; no write was attempted.' }
     $loader = Get-ArcBoxHyperVLoaderId '{current}'
     $nextLoader = Get-ArcBoxHyperVLoaderId '{default}'

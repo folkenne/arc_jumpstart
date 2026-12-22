@@ -590,7 +590,7 @@ $stage = 'features'
 $fallback = 'windows-features'
 Write-Header "Preparing Hyper-V"
 Write-ArcBoxHostEvent features start
-Write-ArcBoxJournal features INFO 'Windows Containers: not applicable on the ITPro Windows Server 2025 Datacenter Azure Edition host.'
+Write-ArcBoxJournal features INFO 'Windows Containers installation skipped for the ITPro Windows Server 2025 Datacenter host.'
 Write-ArcBoxJournal features INFO 'VirtualMachinePlatform is not required for this ITPro lab and was not requested.'
 if ((Get-ArcBoxHyperVStep -Work $work -Boot $clientBoot -Resume $false) -eq 'install') {
     Install-ArcBoxHyperV -Work $work -Boot $clientBoot

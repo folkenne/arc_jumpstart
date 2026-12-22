@@ -48,6 +48,12 @@ $hostCounters = [ordered]@{
     pageReadsPerSec = @('Memory','Page Reads/sec','')
     pagesInPerSec = @('Memory','Pages Input/sec','')
     pageFilePct = @('Paging File','% Usage','_Total')
+    cReadsPerSec = @('LogicalDisk','Disk Reads/sec','C:')
+    cWritesPerSec = @('LogicalDisk','Disk Writes/sec','C:')
+    cReadBytesPerSec = @('LogicalDisk','Disk Read Bytes/sec','C:')
+    cWriteBytesPerSec = @('LogicalDisk','Disk Write Bytes/sec','C:')
+    cReadMs = @('LogicalDisk','Avg. Disk sec/Read','C:')
+    cWriteMs = @('LogicalDisk','Avg. Disk sec/Write','C:')
 }
 $diskCounters = [ordered]@{
     fReadsPerSec = @('LogicalDisk','Disk Reads/sec','F:')
@@ -68,9 +74,9 @@ function Read-HostCounter($Key, $Spec, $OpenCounters) {
         }
         $value = $OpenCounters[$Key].NextValue()
         if ([double]::IsNaN($value) -or [double]::IsInfinity($value) -or $value -lt 0) { return $null }
-        if ($Key -in 'fReadMs','fWriteMs') { $value *= 1000 }
+        if ($Key -in 'cReadMs','cWriteMs','fReadMs','fWriteMs') { $value *= 1000 }
         [Math]::Round($value, 3)
-    } catch [InvalidOperationException] {
+    } catch [InvalidOperationException], [ComponentModel.Win32Exception], [UnauthorizedAccessException] {
         if ($OpenCounters.ContainsKey($Key)) {
             $OpenCounters[$Key].Dispose()
             $OpenCounters.Remove($Key)
@@ -141,10 +147,11 @@ try {
 Write-ArcBoxJournal performance INFO 'Host sampler started on this boot; counters are kept in the protected samples file.'
 try {
     for ($tick = 0; [datetimeoffset]::UtcNow -lt $deadline; $tick++) {
-        if ([IO.File]::Exists($output) -and [IO.FileInfo]::new($output).Length -ge 8MB) { break }
         if ($Attempt -cne [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine')) { break }
         $row = [ordered]@{v=1; run=$run; attempt=$Attempt; release=$release; boot=$boot; at=[datetime]::UtcNow.ToString('o')}
         foreach ($key in $hostCounters.Keys) { $row[$key] = Read-HostCounter $key $hostCounters[$key] $openCounters }
+        if ($row.cReadsPerSec -eq 0) { $row.cReadMs = $null }
+        if ($row.cWritesPerSec -eq 0) { $row.cWriteMs = $null }
         $row.physicalRamBytes = $physicalRamBytes
         $row.netRxBytesPerSec = $null
         $row.netTxBytesPerSec = $null
@@ -230,7 +237,10 @@ try {
             if ($row.fReadsPerSec -eq 0) { $row.fReadMs = $null }
             if ($row.fWritesPerSec -eq 0) { $row.fWriteMs = $null }
         }
-        [IO.File]::AppendAllText($output, (($row | ConvertTo-Json -Compress) + [Environment]::NewLine))
+        # The snapshot reader rejects the entire file above 8 MiB. Never append a partial record.
+        $line = ($row | ConvertTo-Json -Compress) + [Environment]::NewLine
+        if ([IO.File]::Exists($output) -and ([IO.FileInfo]::new($output).Length + [Text.Encoding]::UTF8.GetByteCount($line)) -gt 8MB) { break }
+        [IO.File]::AppendAllText($output, $line)
         $samples++
         $tick = [Math]::Max($tick, [Math]::Floor($clock.Elapsed.TotalSeconds / 5))
         $wait = [int]([Math]::Max(1, (5000 * ($tick + 1)) - $clock.ElapsedMilliseconds))
