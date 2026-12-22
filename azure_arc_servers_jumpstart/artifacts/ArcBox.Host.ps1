@@ -512,7 +512,7 @@ function Set-ArcBoxProvisioningModulePath {
 
 function Start-ArcBoxOperation {
     param([string]$Stage,[string]$Action,[string]$Target,[string]$Version,[string]$Repository,[switch]$DetailedOnly,
-        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId)
+        [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId,[switch]$BestEffortJournal)
     if (-not $script:ArcBoxJournal -or $Action -cnotmatch '\A[A-Za-z][A-Za-z0-9 .:-]{1,75}\z' -or
         $Target -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,115}\z' -or $Target -match '://' -or
         $Version -cnotmatch '\A[0-9., \[\]()]{0,40}\z' -or
@@ -526,7 +526,8 @@ function Start-ArcBoxOperation {
     if ($ParentOperationId) { $op.parentOperationId = $ParentOperationId }
     $routine = $Action -cin 'Download pinned module','Verify and stage module','Install verified module files','Download artifact',
         'Read locked module manifest','Import locked module','Verify command provider','Record loaded module provenance'
-    Write-ArcBoxJournal $Stage INFO "$Action - $Target (started)." -Detail $op -Operation $Action -DetailedOnly:($routine -or $DetailedOnly) -Durable
+    Write-ArcBoxJournal $Stage INFO "$Action - $Target (started)." -Detail $op -Operation $Action `
+        -DetailedOnly:($routine -or $DetailedOnly) -Durable:(!$BestEffortJournal)
     $op.clock = [Diagnostics.Stopwatch]::StartNew()
     $op
 }
@@ -551,7 +552,8 @@ function Get-ArcBoxWorkshopOperationResult {
 }
 
 function Complete-ArcBoxOperation {
-    param([string]$Stage,[hashtable]$Operation,[System.Management.Automation.ErrorRecord]$Failure,[switch]$ContinueOnFailure,[switch]$DetailedOnly)
+    param([string]$Stage,[hashtable]$Operation,[System.Management.Automation.ErrorRecord]$Failure,
+        [switch]$ContinueOnFailure,[switch]$DetailedOnly,[switch]$BestEffortJournal)
     $detail = $Operation.Clone()
     $elapsed = if ($detail.clock) { $detail.clock.ElapsedMilliseconds }
     $detail.Remove('clock')
@@ -578,10 +580,11 @@ function Complete-ArcBoxOperation {
         })
         Write-ArcBoxJournal $Stage ERROR "$($detail.action) failed for $($detail.target)." `
             -LastConfirmed 'This action started but did not complete successfully.' -LabImpact $guidance[0] -NextCheck $guidance[1] `
-            -Detail $detail -Operation $detail.action -Failure $Failure -ElapsedMs $elapsed -DetailedOnly:($ContinueOnFailure -or $Stage -ceq 'disk') -Durable
+            -Detail $detail -Operation $detail.action -Failure $Failure -ElapsedMs $elapsed `
+            -DetailedOnly:($ContinueOnFailure -or $Stage -ceq 'disk') -Durable:(!$BestEffortJournal)
         if ($ContinueOnFailure) {
             Write-ArcBoxJournal $Stage WARNING "$($detail.action) failed for $($detail.target); lab provisioning is continuing past this failure." `
-                -Detail @{failedOperationId=$detail.operationId; bootstrapContinued=$true} -Milestone -Durable
+                -Detail @{failedOperationId=$detail.operationId; bootstrapContinued=$true} -Milestone -Durable:(!$BestEffortJournal)
         }
     } else {
         $detail.outcome = 'Succeeded'
@@ -590,7 +593,7 @@ function Complete-ArcBoxOperation {
         $result = Get-ArcBoxWorkshopOperationResult $detail
         Write-ArcBoxJournal $Stage INFO "$($detail.action) completed for $($detail.target)." `
             -Detail $detail -Operation $detail.action -ElapsedMs $elapsed -DetailedOnly:$routine -Milestone `
-            -StudentHeadline $result -Durable
+            -StudentHeadline $result -Durable:(!$BestEffortJournal)
     }
 }
 
@@ -598,22 +601,22 @@ function Invoke-ArcBoxOperation {
     param([string]$Stage,[string]$Action,[string]$Target,[scriptblock]$Command,[string]$Version,[string]$Repository,[switch]$DetailedOnly,
         [ValidatePattern('\A[0-9a-f]{32}\z')][string]$ParentOperationId,[switch]$Optional)
     $parent = if ($ParentOperationId) { @{ParentOperationId=$ParentOperationId} } else { @{} }
-    $op = Start-ArcBoxOperation $Stage $Action $Target $Version $Repository -DetailedOnly:$DetailedOnly @parent
+    $op = Start-ArcBoxOperation $Stage $Action $Target $Version $Repository -DetailedOnly:$DetailedOnly -BestEffortJournal:$Optional @parent
     try { & $Command }
     catch {
         $failure = $_
         $cause = $failure.Exception.GetBaseException()
         if ($Optional -and !$failure.Exception.Data['ArcBoxDurableJournalFailure'] -and !$cause.Data['ArcBoxDurableJournalFailure']) {
             Write-ArcBoxJournal $Stage WARNING "$Action failed for $Target; provisioning continues." -Operation $Action `
-                -Failure $failure -Milestone -Durable -LabImpact 'This optional operation does not block delivery.' `
+                -Failure $failure -Milestone -LabImpact 'This optional operation does not block delivery.' `
                 -Detail @{operationId=$op.operationId; target=$Target; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult}
             return
         }
-        try { Complete-ArcBoxOperation $Stage $op -Failure $failure }
-        catch { Write-Warning 'Operation failed, but its result record could not be persisted. Use the durable start as the last attempted action.' }
+        try { Complete-ArcBoxOperation $Stage $op -Failure $failure -BestEffortJournal:$Optional }
+        catch { Write-Warning 'Operation failed, but its result record could not be persisted. Check the surviving records.' }
         throw $failure
     }
-    Complete-ArcBoxOperation $Stage $op -DetailedOnly:$DetailedOnly
+    Complete-ArcBoxOperation $Stage $op -DetailedOnly:$DetailedOnly -BestEffortJournal:$Optional
 }
 
 function Invoke-ArcBoxLoggedScript {
@@ -1620,11 +1623,11 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'ca491e2998cb426e1c0145faad940668135d751b2bd73174bd2d3cfe1ac73115'
+            Sha256 = 'acee2eb12ff8490887b23b3a1294b2e861d4e360572655b140ab117215eb169f'
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
-            Sha256 = '02f52440581e55ca344a0d6625adda3b195a868d8c477ffa5e1cde4f5e0a8289'
+            Sha256 = 'e2730249a3239002c8ea6841da052cad826390f0822343b54d5e7cf8922f368e'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"
