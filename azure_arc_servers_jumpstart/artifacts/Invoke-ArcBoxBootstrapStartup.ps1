@@ -300,6 +300,7 @@ try {
     }
 }
 
+$script:startupIdentityBound = $false
 $summary = Format-ArcBoxStartupSummary $result
 if ($journalReady) {
     $summary = Write-ArcBoxStartupSummary $result -Local {
@@ -311,6 +312,7 @@ if ($journalReady) {
             (Test-ArcBoxStartupReceipt $claim $attempt) -and
             [Environment]::GetEnvironmentVariable('ArcBoxRunId', 'Machine') -ceq $run -and
             [Environment]::GetEnvironmentVariable('ArcBoxAttemptId', 'Machine') -ceq $attempt) {
+            $script:startupIdentityBound = $true
             Start-ArcBoxJournal -ScriptName 'Invoke-ArcBoxBootstrapStartup.ps1' -Boot (Get-ArcBoxBootTime) -Release $release
             $level = if ($code -eq 0) { 'INFO' } else { 'ERROR' }
             Write-ArcBoxJournal bootstrap $level $text -Milestone -Durable -NextCheck 'Review the local startup journal for process and attempt evidence.'
@@ -320,6 +322,13 @@ if ($journalReady) {
 } finally {
     try { Close-ArcBoxStartupResources $child $guard $held }
     catch { $summary = "$(Format-ArcBoxStartupSummary $result) A temporary handle did not close cleanly." }
+}
+# Only the already verified startup can identify a worker before the lab workbook exists.
+if ($result.state -ceq 'succeeded' -and $result.exitCode -eq 0 -and $script:startupIdentityBound) {
+    $line = "ArcBoxAttempt $run $attempt $release"
+    if ([Text.Encoding]::UTF8.GetByteCount("$summary`r`n$line") -le 480) {
+        $summary = "$summary`r`n$line"
+    }
 }
 Write-Output $summary
 exit $result.exitCode
