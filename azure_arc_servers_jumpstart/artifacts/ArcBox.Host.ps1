@@ -135,7 +135,7 @@ $script:ArcBoxHostReasons = @{
     'disk-drift' = 'The disk or drive ownership changed. Inspect it before retrying.'
     'disk-write' = 'Inspect partial disk state before any recovery or retry.'
     'ps-existing' = 'Inspect the existing PowerShell executable before replacing it.'
-    'ps-download' = 'Check access to the pinned PowerShell release asset.'
+    'ps-download' = 'Check access to the PowerShell and ArcBox release assets.'
     'ps-signature' = 'Check the MSI publisher and the client certificate trust chain.'
     'ps-install' = 'Inspect the local MSI error and Windows Installer events.'
     'ps-restart' = 'An unexpected MSI reboot occurred. Check the client boot state.'
@@ -2226,11 +2226,31 @@ function Install-ArcBoxPowerShell {
         }
         $installed = $false
     }
+    $package = "PowerShell-$version-win-x64.msi"
+    $download = @{ source = 'Microsoft'; requestedVersion = $version }
     $msi = "$RecoveryMsi.$([guid]::NewGuid().ToString('N')).msi"
     $phase = 'ps-download'
     try {
         Invoke-ArcBoxOperation powershell 'Download installer' 'PowerShell MSI' {
-            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.msi" -OutFile $msi -TimeoutSec 300 -ErrorAction Stop
+            # Only retry a failed transfer. Both sources must provide the same signed MSI.
+            $request = @{ UseBasicParsing = $true; OutFile = $msi; TimeoutSec = 300; ErrorAction = 'Stop' }
+            try {
+                Invoke-WebRequest @request -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/$package"
+            } catch {
+                $errorType = $_.Exception.GetType().Name
+                if ($errorType -notin 'WebException','HttpRequestException','HttpResponseException','TaskCanceledException','TimeoutException') { throw }
+                if (Test-Path -LiteralPath $msi) { Remove-Item -LiteralPath $msi -Force -ErrorAction Stop }
+                $download.source = 'ArcBox-LKG'
+                $download.primaryError = $errorType
+                $download.state = 'NotInstalledByThisAttempt'
+                if ($_.Exception -is [Net.WebException]) { $download.primaryError = [string]$_.Exception.Status }
+                $op.source = $download.source
+                $op.primaryError = $download.primaryError
+                $op.state = $download.state
+                Write-ArcBoxJournal powershell WARNING 'Microsoft download failed. Trying the ArcBox LKG once.' -Detail $download.Clone() -Milestone
+                Invoke-WebRequest @request -Uri "https://github.com/folkenne/arc_jumpstart/releases/download/arcbox-lkg-powershell-$version/$package"
+            }
+            $op.source = $download.source
         } -Version $version
         $phase = 'ps-signature'
         Invoke-ArcBoxOperation powershell 'Verify installer publisher' 'PowerShell MSI' {
@@ -2242,9 +2262,11 @@ function Install-ArcBoxPowerShell {
         if (-not $installed) {
             $phase = 'ps-install'
             Invoke-ArcBoxOperation powershell 'Install MSI' 'PowerShell MSI' {
+                $op.source = $download.source
                 $result = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -PassThru -ErrorAction Stop -ArgumentList (
                     '/I "{0}" /quiet /norestart ADD_EXPLORER_CONTEXT_MENU_OPENPOWERSHELL=1 ADD_FILE_CONTEXT_MENU_RUNPOWERSHELL=1 ENABLE_PSREMOTING=1 REGISTER_MANIFEST=1 USE_MU=1 ENABLE_MU=1 ADD_PATH=1' -f $msi)
                 if ($result.ExitCode -notin 0,3010) {
+                    $op.state = 'InstallationOutcomeUnknown'
                     $failure = [InvalidOperationException]::new('PowerShell MSI failed.')
                     $failure.Data['ArcBoxNativeExit'] = $result.ExitCode
                     if ($result.ExitCode -eq 1641) { $failure.Data['ArcBoxReason'] = 'ps-restart' }
@@ -2253,7 +2275,14 @@ function Install-ArcBoxPowerShell {
             } -Version $version
             $phase = 'ps-probe'
             Invoke-ArcBoxOperation powershell 'Verify installed engine' 'PowerShell 7' {
+                $op.source = $download.source
+                $op.requestedVersion = $version
                 $op.version = Get-ArcBoxMachinePowerShellVersion $Executable
+                if ($download.source -eq 'ArcBox-LKG') {
+                    $download.state = 'Verified'
+                    $download.effectiveVersion = $op.version
+                    Write-ArcBoxJournal powershell WARNING 'PowerShell is ready from the ArcBox LKG. Investigate the primary download.' -Detail $download.Clone() -Milestone
+                }
             }
         }
         $phase = 'ps-download'
