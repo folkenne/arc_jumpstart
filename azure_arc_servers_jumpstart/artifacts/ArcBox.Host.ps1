@@ -939,12 +939,13 @@ function Receive-ArcBoxAgentStatusJob {
 
 function Get-ArcBoxResidentIdentityState {
     param($Agent, [string]$ExpectedId, [string]$Tenant)
-    if ([string]::IsNullOrWhiteSpace($ExpectedId) -or [string]::IsNullOrWhiteSpace($Tenant) -or
-        [string]::IsNullOrWhiteSpace($Agent.ResourceId) -or [string]::IsNullOrWhiteSpace($Agent.TenantId)) {
-        return 'Unverified'
+    $hasId = ![string]::IsNullOrWhiteSpace($ExpectedId) -and ![string]::IsNullOrWhiteSpace($Agent.ResourceId)
+    $hasTenant = ![string]::IsNullOrWhiteSpace($Tenant) -and ![string]::IsNullOrWhiteSpace($Agent.TenantId)
+    if (($hasId -and $Agent.ResourceId -ine $ExpectedId) -or ($hasTenant -and $Agent.TenantId -ine $Tenant)) {
+        return 'Mismatch'
     }
-    if ($Agent.ResourceId -ieq $ExpectedId -and $Agent.TenantId -ieq $Tenant) { return 'Matched' }
-    'Mismatch'
+    if ($hasId -and $hasTenant) { return 'Matched' }
+    'Unverified'
 }
 
 function Write-ArcBoxGuestConnection {
@@ -965,7 +966,8 @@ function Write-ArcBoxGuestConnection {
         $detail.errorCode = $null
         $detail.reason = $null
         $detail.lastHeartbeat = $null
-        $detail.residentIdentity = 'Unverified'
+        # Only a complete match on a later read can resolve a conflicting identity.
+        if ($detail.residentIdentity -ne 'Mismatch') { $detail.residentIdentity = 'Unverified' }
         try { $rows = @(& $Read) }
         catch {
             $detail.reason = "$Transport status read failed or timed out"
@@ -981,7 +983,10 @@ function Write-ArcBoxGuestConnection {
         $row = $rows[0]
         $detail.status = $row.Status
         $detail.nativeExit = $row.ExitCode
-        if ($row.ExitCode -eq 0) { $detail.residentIdentity = Get-ArcBoxResidentIdentityState $row $expectedId $Tenant }
+        if ($row.ExitCode -eq 0) {
+            $identity = Get-ArcBoxResidentIdentityState $row $expectedId $Tenant
+            if ($identity -ne 'Unverified') { $detail.residentIdentity = $identity }
+        }
         if ($row.ErrorCode -cmatch '\AAZCM[0-9]{4}\z') { $detail.errorCode = $row.ErrorCode }
         if ($row.LastHeartbeat -is [string] -and $row.LastHeartbeat -cmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z\z') {
             $detail.lastHeartbeat = $row.LastHeartbeat
