@@ -1633,7 +1633,7 @@ function Get-ArcBoxScriptPins {
     [ordered]@{
         'ArcServersLogonScript.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcServersLogonScript.ps1"
-            Sha256 = 'acee2eb12ff8490887b23b3a1294b2e861d4e360572655b140ab117215eb169f'
+            Sha256 = '933857655bafac05c21997111b7047ee2c099f667c4a8e1a6b5f7a0972d7a177'
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
