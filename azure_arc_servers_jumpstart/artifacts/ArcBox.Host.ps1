@@ -219,18 +219,240 @@ function Format-ArcBoxJournalDetail {
     }
 }
 
+# A student sees facts and next steps, never native output or diagnostic arguments.
+function Get-ArcBoxWorkshopLine($Row, $State, $Milestone, $DetailedOnly, $Propagated, $Objective) {
+    $d = $Row.detail
+    if ($d -isnot [Collections.IDictionary]) { $d = @{} }
+    $stage = $Row.stage
+    $tools = @{
+        'Git.Git'='Git'; 'Microsoft.VisualStudioCode'='Visual Studio Code'; 'Microsoft.AzureCLI'='Azure CLI'
+        'Microsoft.Azure.AZCopy.10'='AzCopy'; 'Microsoft.DotNet.SDK.8'='.NET 8 SDK'; 'FireDaemon.OpenSSL'='OpenSSL'
+        'Microsoft.Sysinternals.BGInfo'='BGInfo'; 'PuTTY.PuTTY'='PuTTY'; 'Microsoft.WindowsTerminal'='Windows Terminal'
+    }
+    $who = if ($d.target -match '^ArcBox-[a-z0-9-]{1,32}$') { $d.target }
+        elseif ($stage -match '^(Win2K25|Ubuntu-01) Arc onboarding') { $Matches[1] }
+    $text = $null
+    $status = $State
+    if ($stage -eq 'packages' -and $d.action -eq 'inventory' -and $tools[[string]$d.package]) {
+        if ($d.presence -ne 'installed' -or $d.installationStatus -notin 'installed','updated','already-present') { return }
+        $status = 'OK'
+        $verb = if ($d.installationStatus -eq 'already-present') { 'already installed' } else { $d.installationStatus }
+        $text = "$($tools[$d.package]) $verb."
+    } elseif ($DetailedOnly -or $Propagated -or (!$Milestone -and $Row.level -ne 'ERROR')) {
+        return
+    } elseif ($Row.level -ne 'INFO') {
+        $status = if ($Row.level -eq 'ERROR') { 'FAILED' } else { 'WARNING' }
+        $text = switch -Regex ($stage) {
+            '^packages$' {
+                if ($tools[[string]$d.target]) { "Could not finish setting up $($tools[$d.target])." }
+                elseif ($who) { "Software setup on $who did not finish." }
+                else { 'Software setup did not finish.' }
+                break
+            }
+            '^disk$|^os-volume$' { 'The lab drive could not be prepared safely.'; break }
+            '^vhd-images$' {
+                $image = if ($d.image -match '^[a-z0-9._-]{1,96}$') { $d.image } else { 'VM disk image' }
+                $step = if ($d.phase -eq 'transfer') { 'download' } else { 'preparation' }
+                "$image $step failed."; break
+            }
+            'Arc onboarding|^arc-connect$' {
+                if (!$who) { $who = 'Lab machines' }
+                if ($d.reason -eq 'apt-lock-timeout' -or $d.phase -eq 'lock-timeout' -or $Row.headline -match 'package lock deadline') {
+                    "$($who): the package manager stayed busy. Arc registration did not start."
+                } elseif ($d.phase -eq 'package-install') { "$($who): the Arc agent could not be installed." }
+                elseif ($d.residentIdentity -eq 'Mismatch') { "$($who): Arc registration points to a different resource." }
+                else { "$($who): Azure Arc connection not confirmed." }
+                break
+            }
+            '^performance$' { 'Performance measurements may be incomplete. Setup can continue.'; break }
+            '^proxy$' { 'The lab proxy could not be verified.'; break }
+            '^guest-access$' { "Could not verify access to $(if ($who) {$who} else {'a lab VM'})."; break }
+            '^post-reboot$' {
+                if ($Row.operation -eq 'Lab delivery report') { 'The final lab checks are unavailable.' }
+                elseif ($Row.level -eq 'ERROR') { 'Automated lab setup stopped after restart.' }
+                else { 'Some client checks could not be completed.' }
+                break
+            }
+            '^servers$' {
+                if ($who) { "$($who): VM setup did not finish." }
+                elseif ($Row.headline -match 'desktop snapshot') { 'The desktop status display may be out of date.' }
+                else { 'Some virtual machine checks did not finish.' }
+                break
+            }
+            '^modules$' { 'Required PowerShell modules could not be loaded.'; break }
+            '^powershell$' { 'PowerShell setup did not finish.'; break }
+            '^features$' { 'Windows features could not be verified.'; break }
+            '^arc-features$' { 'Azure Arc features could not be configured.'; break }
+            default { "$Objective - step incomplete." }
+        }
+        if ($d.required -eq $false) { $text += ' This tool is optional.' }
+    } elseif ($stage -eq 'apt-lock-wait') {
+        $status = switch ($d.state) { 'released' {'OK'} 'timeout' {'WARNING'} default {'UNVERIFIED'} }
+        $targetName = if ($d.target -match '^[a-z0-9.-]{1,63}$') { $d.target } else { 'Ubuntu' }
+        $text = switch ($d.state) {
+            'released' { "Package manager available on $targetName after $([int]$d.elapsedSeconds) s." }
+            'timeout'  { "Package manager still busy on $targetName after $([int]$d.elapsedSeconds) s." }
+            default    { "Package manager wait on $targetName has no confirmed result." }
+        }
+    } elseif ($stage -eq 'disk') { $status='OK'; $text='Lab data drive ready.' }
+    elseif ($stage -eq 'vhd-images' -and $d.outcome -eq 'verified') {
+        $status='OK'; $text="$($d.imageCount) VM disk images verified."
+    } elseif ($stage -eq 'host-network' -and !$Row.operation) { $text='Network configuration finished. VM access is checked next.' }
+    elseif ($stage -eq 'servers' -and !$Row.operation -and !$d.structuredState) {
+        $status='REQUESTED'; $text='VM startup requested. Waiting for access checks.'
+    } elseif ($stage -eq 'proxy' -and !$Row.operation -and $Row.headline -match 'Squid accepted') {
+        $status='OK'; $text='Lab proxy is running.'
+    } elseif ($stage -eq 'arc-connect' -and $Row.headline -match '^(ArcBox-[a-z0-9-]+) Azure Connected Machine agent: Azure resource verified Connected') {
+        $status='OK'; $text="$($Matches[1]) connected to Azure Arc."
+    } elseif ($stage -match ' Arc onboarding registration$' -and $d.registration -eq 'Succeeded') {
+        $status='OK'; $text="$who registered. Checking the Azure Arc connection."
+    } elseif ($d.structuredState) {
+        $text = switch ("$stage/$($d.structuredState)") {
+            'bootstrap/start'    { 'Preparing ArcBox-Client.' }
+            'bootstrap/ok'       { $status='RESTART'; 'Restart requested. Setup will continue automatically.' }
+            'reboot/requested'   { $status='RESTART'; 'Waiting for an automatic restart.' }
+            'reboot/ok'          { $status='RESUMED'; 'Hyper-V is running. No sign-in is needed.' }
+            'powershell/start'   { 'Preparing PowerShell 7.' }
+            'modules/start'      { 'Loading the required PowerShell modules.' }
+            'features/start'     { 'Preparing Windows features.' }
+            'powershell/ok'      { 'PowerShell 7 verified.' }
+            'modules/ok'         { 'Required PowerShell modules ready.' }
+            'features/ok'        { 'Windows features prepared.' }
+            'tasks/ok'           { 'Automatic startup tasks registered.' }
+            'dsc-common/start'   { 'Preparing lab software.' }
+            'dsc-common/ok'      { 'Required software setup finished.' }
+            'dsc-itpro/ok'       { 'Hyper-V configuration checked.' }
+            'servers/start'      { 'Preparing the lab VMs.' }
+            'servers/ok'         { 'VM setup finished.' }
+            'guest-access/ok'    { 'VM access checks passed.' }
+            'arc-connect/start'  { 'Connecting lab machines to Azure Arc.' }
+            'arc-connect/ok'     { 'Both expected Azure Arc connections confirmed.' }
+            'arc-features/requested' { 'Arc features requested. Installation is pending verification.' }
+            'workbook/ok'        { 'Workbook deployment completed.' }
+            'post-reboot/ok'     { return }
+        }
+    }
+    if (!$text) { return }
+    if ($status -eq 'STARTED') { $status='RUNNING' }
+    $ref = if ($status -in 'FAILED','WARNING','UNVERIFIED') { " [#$($Row.sequence)]" } else { '' }
+    '{0}  {1,-10} {2}{3}' -f $Row.at.Substring(11,8),$status,$text,$ref
+}
+
+function Format-ArcBoxWorkshopRecap($Journal, $Path, $Reference, $CurrentLine) {
+    $nl = [Environment]::NewLine
+    $report = $Journal.delivery
+    $checks = @()
+    $verdict = 'SETUP NOT VERIFIED'
+    if ($Journal.stopped) { $verdict='SETUP STOPPED' }
+    elseif ($report -and $report.runId -ceq $Journal.run -and $report.attemptId -ceq $Journal.attempt -and
+            $report.release -ceq $Journal.release -and $report.bootUtc -ceq $Journal.boot) {
+        if ($report.provisioning -eq 'failed') { $verdict='SETUP STOPPED' }
+        elseif ($report.verdict -eq 'delivered' -and $report.provisioning -eq 'succeeded' -and !$report.blockingChecks.Count) {
+            $verdict='LAB SETUP COMPLETE'
+        } elseif ($report.verdict -eq 'blocked') {
+            $verdict='LAB NOT READY'
+            $checks = @($report.checks | Where-Object { $_.impact -eq 'required' -and $_.status -ne 'passed' })
+        }
+    } elseif ($Journal.restarting) { return '' }
+    $bar = '=' * 60
+    $title = $verdict -replace '^LAB ', ''
+    $lines = @("$nl$bar", " LAB STATUS - $title", $bar, '')
+    $failedChecks = @()
+    $names = @{
+        'rdp-local'='Remote Desktop on ArcBox-Client'; 'client-tools'='Required tools on ArcBox-Client'
+        'guest-vms'='Startup of the six lab VMs'; 'linux-access'='Access to the Linux machines'
+        proxy='Lab proxy'; 'arc-connected'='Azure Arc readiness (two required connections)'
+        'onboarding-boundary'='Initial state of the machines used for onboarding'
+        'sql-engine'='SQL Server and sample database'; 'sql-client'='SQL Server Management Studio'
+        'sql-helpers'='SQL exercise files'; workspace='Azure Monitor workspace and workbook'
+    }
+    foreach ($check in $checks) {
+        $reason = if ($check.status -eq 'failed') { 'Failed' } else { 'Not verified' }
+        $name = if ($names[$check.id]) { $names[$check.id] } else { 'Required setup check' }
+        $failedChecks += "$reason - $name."
+    }
+    # Summarize visible incidents across scripts and boots. Text never determines the verdict.
+    $issues = [Collections.Generic.List[string]]::new()
+    $same = $false
+    $pattern = '^\d\d:\d\d:\d\d  (FAILED|WARNING|UNVERIFIED) +(.+ \[#\d+\])$'
+    if ([IO.File]::Exists($Path)) {
+        foreach ($line in [IO.File]::ReadLines($Path)) {
+            if ($line.StartsWith('Support reference: ')) { $same = $line -ceq "Support reference: $Reference" }
+            elseif ($same -and $line -cmatch $pattern) { $issues.Add("$($Matches[1])  $($Matches[2])") }
+        }
+    }
+    # This record is still pending while the writer holds the journal lock.
+    if ($CurrentLine -cmatch $pattern) { $issues.Add("$($Matches[1])  $($Matches[2])") }
+
+    $support = $Reference
+    $live = $script:ArcBoxDevLive
+    if ($live -and $live.number -cmatch '^[0-9]{4}$' -and $live.run -ceq $Journal.run -and
+        $live.attempt -ceq $Journal.attempt -and $live.release -ceq $Journal.release) {
+        $support = "Run $($live.number) / $Reference"
+    }
+    $reason = 'The final checks are missing or do not match this setup.'
+    $impact = 'Lab readiness is unknown.'
+    $action = 'Contact your workshop instructor before starting the exercises.'
+    if ($verdict -eq 'LAB NOT READY') {
+        $reason = if ($failedChecks.Count) { $failedChecks -join ' ' } else { 'Required setup checks did not pass.' }
+        $impact = 'The lab is not ready for the exercises.'
+        if ($checks.Count -eq 1) {
+            switch ($checks[0].id) {
+                'arc-connected' { $impact = 'The two required Azure Arc connections are not confirmed.' }
+                'sql-engine' { $impact = 'SQL exercises may be unavailable.' }
+                'guest-vms' { $impact = 'Some lab machines may be unavailable.' }
+                'linux-access' { $impact = 'Access to the Linux machines is not confirmed.' }
+                'rdp-local' { $impact = 'Remote Desktop access is not confirmed.' }
+            }
+        }
+        # Only explain a specific lock event when the matching Arc check failed.
+        if ($checks.Count -eq 1 -and $checks[0].id -eq 'arc-connected' -and $checks[0].status -eq 'failed' -and
+            $issues.Count -eq 1 -and $issues[0] -cmatch '^(?:WARNING|FAILED)  (?:ArcBox-)?Ubuntu-01: the package manager stayed busy\. Arc registration did not start\. \[(#\d+)\]$') {
+            $support += " / $($Matches[1])"
+            $lines += @(' ERROR   Azure Arc setup failed on Ubuntu-01.', '')
+            $reason = 'The package manager was busy for too long.'
+            $impact = 'Ubuntu-01 did not start Azure Arc registration.'
+            $issues.Clear()
+        }
+    } elseif ($verdict -eq 'SETUP STOPPED') {
+        $reason = 'Automatic setup stopped before the final checks.'
+        $impact = 'Lab setup is incomplete.'
+        if ($issues.Count -eq 1 -and $issues[0] -cmatch '^FAILED  (.+) \[(#\d+)\]$') {
+            $reason = $Matches[1]
+            $support += " / $($Matches[2])"
+            $issues.Clear()
+        }
+    }
+    if ($verdict -eq 'LAB SETUP COMPLETE') {
+        $lines += ' Required setup checks passed. Student sign-in has not been tested.'
+        $action = 'Follow the workshop guide.'
+    } else {
+        $lines += " Reason  $reason"
+        $lines += " Impact  $impact"
+    }
+    $lines += " Action  $action"
+    if ($issues.Count) {
+        $lines += @('', ' Warnings and errors during setup')
+        foreach ($issue in $issues) { $lines += "   $issue" }
+    }
+    # Keep this indented. Only the dated header starts a new attempt in the log.
+    $lines += @('', " Support reference: $support", $bar)
+    ($lines -join $nl) + $nl
+}
+
 function Write-ArcBoxJournal {
     param(
         [string]$Stage, [ValidateSet('INFO','WARNING','ERROR')][string]$Severity, [string]$Headline,
         [object]$Detail, [string]$Operation, [string]$LastConfirmed, [System.Management.Automation.ErrorRecord]$Failure,
         [Nullable[long]]$ElapsedMs, [switch]$DetailedOnly, [string]$Owner, [string]$LocalPortalUrl,
         [switch]$Durable, [switch]$Milestone, [string]$LabImpact, [string]$NextCheck, [string]$StudentHeadline,
-        [switch]$WorkshopRecap
+        [switch]$WorkshopRecap, [object]$DeliveryReport
     )
     $j = $script:ArcBoxJournal
     if (-not $j) { return }
     if (-not $Owner) { $Owner = $j.script }
     if ($Owner -cnotmatch '\A[A-Za-z][A-Za-z0-9.-]+\.(?:ps1|sh)\z') { throw 'Invalid log owner.' }
+    $observedAt = [datetime]::UtcNow.ToString('o')
     $logName = "events\$Owner.admin.jsonl"
     $readableName = "scripts\$Owner.admin.log"
     $id = [guid]::NewGuid().ToString('N')
@@ -239,10 +461,12 @@ function Write-ArcBoxJournal {
     $sink = 'preparing records or taking the journal lock'
     $lock = $null
     try {
+        $lockTimer = [Diagnostics.Stopwatch]::StartNew()
         for ($i = 0; $i -lt 40 -and -not $lock; $i++) {
             try { $lock = [IO.File]::Open((Join-Path $j.root 'workshop-journal.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
             catch [IO.IOException] { if ($i -eq 39) { throw }; Start-Sleep -Milliseconds 100 }
         }
+        $lockMs = $lockTimer.ElapsedMilliseconds
         # The same lock serializes sequence allocation and every append, even across boots.
         $sequence = [long]1
         if ($lock.Length -ne 0) {
@@ -305,12 +529,15 @@ function Write-ArcBoxJournal {
             'vhd-images'='Download and verify lab disk images'; proxy='Prepare the lab proxy'
             'arc-connect'='Connect lab VMs to Azure Arc'; 'arc-features'='Request Azure Arc features'
             'apt-lock-wait'='Wait for Ubuntu package updates'; workbook='Deploy the Azure workbook'
+            performance='Collect performance measurements'
         }[$Stage]
         if (-not $objective) { $objective = $Stage }
         $title = "== $objective | $Owner =="
         if (-not $j.adminTitles) { $j.adminTitles = @{} }
         $adminHeading = if ($j.adminTitles[$Owner] -cne $title) { "$title$nl" } else { '' }
         $technical = $adminHeading + $text + "  $logName | Event $id | Sequence $sequence | Release $($j.release)$nl"
+        $technical += "  Observed: $observedAt | Journal: $at | Lock wait: $lockMs ms$nl"
+        if ($row.incident) { $technical += "  Incident: $($row.incident.id) ($($row.incident.relation))$nl" }
         if ($Operation) { $technical += "  Operation: $Operation$nl" }
         if ($StudentHeadline -and $StudentHeadline -cne $Headline) { $technical += "  Result: $StudentHeadline$nl" }
         if ($LastConfirmed) { $technical += "  Last confirmed: $LastConfirmed$nl" }
@@ -327,10 +554,15 @@ function Write-ArcBoxJournal {
         $advancedPath = Join-Path $j.root $advancedName
         $advancedHeading = ''
         if (-not [IO.File]::Exists($advancedPath)) {
-            $advancedHeading = "ArcBox ITPro | Advanced workshop deployment$nl" +
-                "All times are UTC. Started or requested does not confirm completion.$nl$nl"
+            $advancedHeading = "ArcBox ITPro | Setup diagnostics | UTC$nl" +
+                "Observed time | State | Sequence | Action and measured duration. A request is not a result.$nl"
+        }
+        if (!$j.advancedTitle -or $j.advancedDay -ne $observedAt.Substring(0,10) -or $j.advancedAttempt -cne $j.attempt) {
+            $advancedHeading += "$nl$($observedAt.Substring(0,10)) | Run $($j.run) | Attempt $($j.attempt)$nl" +
+                "Boot $($j.boot) | Release $($j.release)$nl"
         }
         if ($advancedHeading -or $j.advancedTitle -cne $title) { $advancedHeading += "$title$nl" }
+        $outcome = $null
         $state = if ($Severity -ne 'INFO') { $Severity } elseif ($Detail -is [Collections.IDictionary]) {
             $outcome = if ($Detail.outcome) { $Detail.outcome } else { $Detail.structuredState }
             switch ($outcome) {
@@ -340,10 +572,34 @@ function Write-ArcBoxJournal {
                 default { 'INFO' }
             }
         } else { 'INFO' }
-        $advancedText = if ($StudentHeadline -and $Severity -eq 'INFO') { $StudentHeadline } else { $Headline }
+        $meta = if ($Detail -is [Collections.IDictionary]) { $Detail } else { @{} }
+        if ($Severity -eq 'INFO') {
+            if ($outcome -in 'unavailable','exception','job-incomplete','empty-result','multiple-results') { $state = 'UNVERIFIED' }
+            if ($outcome -eq 'response-received') { $state = 'RECEIVED' }
+            if ($outcome -in 'failed','timeout','not-reached','retry','incomplete') { $state = $outcome.ToUpperInvariant() }
+            if ($meta.action -eq 'inventory' -and $meta.installationStatus -eq 'failed') { $state = 'FAILED' }
+        }
+        $stamp = $observedAt.Substring(11,12)
         $records[$advancedName] = $advancedHeading +
-            ("{0}  {1,-10} {2}{3}  [#{4} | event {5} | attempt {6}]{7}" -f
-                (Format-ArcBoxJournalUtc $at), $state, ("$stepText $advancedText".TrimStart()), $t, $sequence, $id, $j.attempt, $nl)
+            ("{0}  {1,-10} #{2}  {3}{4}{5}" -f $stamp,$state,$sequence,$Headline,$t,$nl)
+        if ($meta.operationId) {
+            $relation = if ($meta.parentOperationId) { " | Parent: $($meta.parentOperationId)" } else { '' }
+            $records[$advancedName] += "  Operation: $($meta.operationId)$relation$nl"
+        }
+        if ($meta.waitLimitSeconds) {
+            $parts = @("Phase: $($meta.phase)")
+            if ($null -ne $meta.dispatchMs) { $parts += "Dispatch: $($meta.dispatchMs) ms" }
+            if ($null -ne $meta.waitMs) { $parts += "Wait: $($meta.waitMs) ms" }
+            if ($null -ne $meta.cleanupMs) { $parts += "Cleanup: $($meta.cleanupMs) ms" }
+            if ($meta.exceptionType) { $parts += $meta.exceptionType }
+            $records[$advancedName] += "  $($parts -join ' | ')$nl"
+        }
+        if ($row.incident) { $records[$advancedName] += "  Incident: $($row.incident.id) ($($row.incident.relation))$nl" }
+        if ($row.failure) {
+            $records[$advancedName] += "  $($row.failure.exception) | $($row.failure.source) line $($row.failure.line) | HRESULT $($row.failure.hresult)$nl"
+        }
+        if ($lockMs -ge 100) { $records[$advancedName] += "  Journal lock wait: $lockMs ms$nl" }
+        if ($LocalPortalUrl) { $records[$advancedName] += "  Azure portal: $LocalPortalUrl$nl" }
         if ($LastConfirmed) { $records[$advancedName] += "  Last confirmed: $LastConfirmed$nl" }
         if ($LabImpact) { $records[$advancedName] += "  Lab impact: $LabImpact$nl" }
         if ($NextCheck) { $records[$advancedName] += "  Next check: $NextCheck$nl" }
@@ -369,47 +625,63 @@ function Write-ArcBoxJournal {
                 "  Admin: $readableName | Sequence $sequence | Event $id | Attempt $($j.attempt)$nl"
         }
         $workshopPath = Join-Path $j.root 'WorkshopDeployment.log'
-        if (-not $DetailedOnly -and ($Milestone -or ($Severity -eq 'ERROR' -and -not $propagated))) {
-            $followup = if ($Severity -eq 'ERROR' -or ($Severity -eq 'WARNING' -and $Failure -and -not $propagated)) {
-                "  Last confirmed: $(if ($LastConfirmed) {$LastConfirmed} else {'This step did not complete.'})$nl" +
-                "  Lab impact: $(if ($LabImpact) {$LabImpact} else {'Dependent lab steps are not ready.'})$nl" +
-                "  Next check: $(if ($NextCheck) {$NextCheck} else {'See the linked administrator event. Cause not confirmed here.'})$nl"
-            } else { '' }
-            $workshopHeadline = if ($StudentHeadline) { $StudentHeadline } else { $Headline }
-            $heading = ''
-            if (-not [IO.File]::Exists($workshopPath)) {
-                $heading = "ArcBox ITPro | Workshop deployment$nl" +
-                    "Follow the main stages in order. All times are UTC. Event IDs link to the administrator logs.$nl$nl"
-            }
-            if ($heading -or $j.workshopTitle -cne $title) { $heading += "$title$nl" }
-            $records['WorkshopDeployment.log'] = $heading + "[$Severity]$stepText $workshopHeadline$nl" + $followup +
-                "  $(Format-ArcBoxJournalUtc $at) | Event $id | $logName | Sequence $sequence | Attempt $($j.attempt)$nl"
-            if ($LocalPortalUrl) { $records['WorkshopDeployment.log'] += "  Azure portal: $LocalPortalUrl$nl" }
-        }
-        if ($WorkshopRecap -and [IO.File]::Exists($workshopPath)) {
-            # The central log is already expurgated and append-only; scope prior incidents to this attempt.
-            $issues = [Collections.Generic.List[string]]::new()
-            $entry = $null
-            foreach ($line in [IO.File]::ReadLines($workshopPath)) {
-                if ($line -cmatch '^\[(ERROR|WARNING)\] (.+)$') { $entry = $line; continue }
-                if ($line.StartsWith('[INFO] ', [StringComparison]::Ordinal)) { $entry = $null; continue }
-                if ($line -cmatch '^  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC \| Event ([a-f0-9]{32}) \| events\\[a-zA-Z0-9.-]+\.admin\.jsonl \| Sequence ([0-9]+) \| Attempt (.*)$') {
-                    if ($entry -and $Matches[3] -ceq [string]$j.attempt) {
-                        $issues.Add("  - $entry (Event $($Matches[1]), Sequence $($Matches[2]))")
-                    }
-                    $entry = $null
+        $reference = ([string]$j.attempt -replace '^([a-f0-9]{12})[a-f0-9]{20}$','$1')
+        if (!$reference) { $reference = 'unassigned' }
+        if ($DeliveryReport) {
+            $j.delivery = $DeliveryReport
+            foreach ($check in $DeliveryReport.checks) {
+                if ($check.status -ne 'passed') {
+                    $records[$advancedName] += "  $($check.id) | $($check.impact) | $($check.status) | $($check.code) | $($check.diagnosticAction)$nl"
                 }
             }
-            $recap = if ($issues.Count) { $issues -join $nl } else { '  No warnings or errors recorded in this attempt.' }
-            $records['WorkshopDeployment.log'] += "$nl== Warnings and errors | Attempt $($j.attempt) ==$nl$recap$nl$nl"
+        }
+        if ($Stage -eq 'reboot' -and $Detail.structuredState -eq 'requested') { $j.restarting=$true }
+        if (($Stage -eq 'post-reboot' -and $Detail.structuredState -eq 'failed') -or
+            ($WorkshopRecap -and $Stage -eq 'bootstrap')) { $j.stopped=$true }
+        $visible = Get-ArcBoxWorkshopLine $row $state $Milestone $DetailedOnly $propagated $objective
+        if ($visible) {
+            # Group adjacent stages with a common goal, while retaining the actual script owner.
+            $studentTitle = switch -Regex ($Stage) {
+                '^(bootstrap|features|tasks|powershell|modules|disk|os-volume)$' { "== Prepare the Windows host | $Owner ==" }
+                '^(dsc-common|packages)$' { "== Install base software | $Owner ==" }
+                '^(servers|host-network|guest-access|vhd-images|proxy)$' { "== Prepare lab virtual machines | $Owner ==" }
+                '^(arc-connect|arc-features|.* Arc onboarding.*)$' { "== Connect lab machines to Azure Arc | $Owner ==" }
+                default { $title }
+            }
+            $heading = ''
+            $day = $at.Substring(0,10)
+            if (!$j.workshopTitle -or $j.workshopDay -ne $day -or $j.workshopRef -cne $reference) {
+                if (![IO.File]::Exists($workshopPath)) {
+                    $bar = '=' * 60
+                    $heading = "$bar$nl ArcBox LevelUp - Lab Deployment$nl All times are UTC$nl$bar$nl"
+                }
+                # A child script opens the same log. Show the date and reference only on change.
+                $sameContext = $false
+                if (!$heading) {
+                    $dateSeen = ''
+                    foreach ($line in [IO.File]::ReadLines($workshopPath)) {
+                        if ($line -match '^\d{4}-\d{2}-\d{2} UTC$') { $dateSeen=$line }
+                        if ($line.StartsWith('Support reference: ')) { $sameContext=($line -ceq "Support reference: $reference") }
+                    }
+                    $sameContext = $sameContext -and $dateSeen -ceq "$day UTC"
+                }
+                if (!$sameContext) { $heading += "$nl$day UTC$nl" + "Support reference: $reference$nl" }
+            }
+            if ($heading -or $j.workshopTitle -cne $studentTitle) { $heading += "$nl$studentTitle$nl" }
+            $records['WorkshopDeployment.log'] = $heading + $visible + $nl
+        }
+        if ($WorkshopRecap) {
+            $summary = Format-ArcBoxWorkshopRecap $j $workshopPath $reference $visible
+            if ($summary) { $records['WorkshopDeployment.log'] += $summary }
         }
         foreach ($sink in $records.Keys) {
             try {
                 $path = Join-Path $j.root $sink
                 $body = $records[$sink]
+                if ($sink -eq $advancedName) { $body += "  Event: $id$nl" }
                 if ($sink -eq $advancedName -and $readableName -notin $failed -and
                     [IO.File]::Exists((Join-Path $j.root $readableName))) {
-                    $body += "  Related log: $Owner.admin.log$nl"
+                    $body = $body.TrimEnd() + " | Related log: $Owner.admin.log$nl"
                 }
                 if ($Durable) {
                     $stream = [IO.FileStream]::new($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read, 4096, [IO.FileOptions]::WriteThrough)
@@ -419,9 +691,17 @@ function Write-ArcBoxJournal {
                         $stream.Flush($true)
                     } finally { $stream.Dispose() }
                 } else { [IO.File]::AppendAllText($path, $body) }
-                if ($sink -eq 'WorkshopDeployment.log') { $j.workshopTitle = if ($WorkshopRecap) { $null } else { $title } }
+                if ($sink -eq 'WorkshopDeployment.log') {
+                    $j.workshopTitle = if ($WorkshopRecap) { $null } else { $studentTitle }
+                    $j.workshopDay = $day
+                    $j.workshopRef = $reference
+                }
                 if ($sink -eq $readableName) { $j.adminTitles[$Owner] = $title }
-                if ($sink -eq $advancedName) { $j.advancedTitle = $title }
+                if ($sink -eq $advancedName) {
+                    $j.advancedTitle = $title
+                    $j.advancedDay = $observedAt.Substring(0,10)
+                    $j.advancedAttempt = $j.attempt
+                }
                 if ($sink -eq $logName) { $journalPersisted = $true }
                 if ($sink -eq $logName -and $row.Contains('incident') -and $row.incident.relation -eq 'origin') {
                     $Failure.Exception.Data['ArcBoxIncidentId'] = $id
@@ -610,7 +890,7 @@ function Invoke-ArcBoxOperation {
             $cause.Data['ArcBoxReason'] -ne 'machine-reboot-required' -and !$failure.Exception.Data['ArcBoxDurableJournalFailure'] -and !$cause.Data['ArcBoxDurableJournalFailure']) {
             Write-ArcBoxJournal $Stage WARNING "$Action failed for $Target; provisioning continues." -Operation $Action `
                 -Failure $failure -Milestone -LabImpact 'This optional operation does not block delivery.' `
-                -Detail @{operationId=$op.operationId; target=$Target; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult}
+                -Detail @{operationId=$op.operationId; target=$Target; required=$false; cause=$cause.GetType().FullName; hresult=$cause.HResult} -ElapsedMs $op.clock.ElapsedMilliseconds
             return
         }
         try { Complete-ArcBoxOperation $Stage $op -Failure $failure -BestEffortJournal:$Optional }
@@ -1269,8 +1549,8 @@ function Write-ArcBoxHostEvent {
         }
         $milestone = ($State -eq 'ok' -and $Stage -in 'bootstrap','reboot','powershell','modules','features','tasks','dsc-common','dsc-itpro','servers','guest-access','arc-connect','arc-features','workbook','post-reboot') -or
             ($State -eq 'failed' -and $Stage -in 'bootstrap','post-reboot','performance') -or
-            ($State -eq 'requested' -and $Stage -eq 'arc-features') -or
-            ($State -eq 'start' -and $Stage -in 'bootstrap','dsc-common','servers','arc-connect')
+            ($State -eq 'requested' -and ($Stage -eq 'arc-features' -or ($Stage -eq 'reboot' -and $script:ArcBoxJournal.script -eq 'ArcBoxPostReboot.ps1'))) -or
+            ($State -eq 'start' -and $Stage -in 'bootstrap','powershell','modules','features','dsc-common','servers','arc-connect')
         $student = switch ("$Stage/$State") {
             'post-reboot/ok' { 'The SYSTEM worker reached the end of provisioning. Resolve any Arc warnings before the affected exercises; verify RDP and SSMS in the student account.' }
             'post-reboot/failed' { 'Automated ITPro provisioning stopped. The lab is not ready for handoff.' }
@@ -1641,7 +1921,7 @@ function Get-ArcBoxScriptPins {
         }
         'ArcBox.LabDelivery.ps1' = @{
             Uri = "${TemplateBaseUrl}artifacts/ArcBox.LabDelivery.ps1"
-            Sha256 = 'a18a5fc05724cb357e68f971dd047346ee85a838787bb088437d3a7633bd0bfb'
+            Sha256 = '1ec1b1f6a3fddcd6467c131cc8e2891b8e5a19828cc681e72cae08c5ec3d6196'
         }
         'installArcAgentUbuntu.sh' = @{
             Uri = "${TemplateBaseUrl}artifacts/installArcAgentUbuntu.sh"

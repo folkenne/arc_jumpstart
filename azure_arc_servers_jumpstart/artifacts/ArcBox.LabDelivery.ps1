@@ -90,15 +90,45 @@ function Get-ArcBoxDeliveryClientFacts([hashtable]$Facts) {
     } catch { $Facts['client-tools'] = New-ArcBoxDeliveryObservation not_verified client-tool-readback-unavailable }
 }
 
-function Invoke-ArcBoxDeliveryGuestReadback([scriptblock]$Start, [int]$Timeout = 16) {
+function Invoke-ArcBoxDeliveryGuestReadback([scriptblock]$Start, [int]$Timeout = 16,
+        [string]$Task = 'Guest observation', [string]$Target = 'guest') {
+    # The proxy repair uses this helper too. Never repeat the caller's command here.
     $job = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $detail = @{operationId=[guid]::NewGuid().ToString('N'); target=$Target; startedAt=[datetime]::UtcNow.ToString('o')
+        waitLimitSeconds=$Timeout; outcome='unavailable'; phase='dispatch'}
     try {
         $job = & $Start
-        if (!(Wait-Job -Job $job -Timeout $Timeout) -or $job.State -ne 'Completed') { return }
+        $detail.dispatchMs = $clock.ElapsedMilliseconds
+        $detail.phase = 'wait'
+        $done = Wait-Job -Job $job -Timeout $Timeout
+        $detail.waitMs = $clock.ElapsedMilliseconds - $detail.dispatchMs
+        $detail.jobState = [string]$job.State
+        if (!$done) { $detail.outcome='timeout'; return }
+        if ($job.State -ne 'Completed') { $detail.outcome='job-incomplete'; return }
+        $detail.phase = 'receive'
         $rows = @(Receive-Job -Job $job -ErrorAction Stop -WarningAction SilentlyContinue)
-        if ($rows.Count -eq 1) { return $rows[0] }
-    } catch { Write-Verbose 'Bounded guest readback unavailable; no result is inferred.' }
-    finally { if ($job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue } }
+        if ($rows.Count -ne 1) {
+            $detail.outcome = if ($rows.Count) { 'multiple-results' } else { 'empty-result' }
+            return
+        }
+        $detail.outcome = 'response-received'
+        return $rows[0]
+    } catch {
+        $detail.outcome='exception'
+        $detail.exceptionType=$_.Exception.GetType().FullName
+        Write-Verbose 'Bounded guest readback unavailable; no result is inferred.'
+    } finally {
+        $beforeCleanup = $clock.ElapsedMilliseconds
+        if ($job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+        $elapsed = $clock.ElapsedMilliseconds
+        $detail.cleanupMs = $elapsed - $beforeCleanup
+        if ($script:ArcBoxJournal) {
+            try {
+                Write-ArcBoxJournal post-reboot INFO "$Task on $Target - $($detail.outcome) (wait limit $Timeout s)." -Operation $Task -Detail $detail -ElapsedMs $elapsed -DetailedOnly
+            } catch { Write-Verbose 'Observation timing unavailable.' }
+        }
+    }
 }
 
 function Get-ArcBoxDeliveryLinuxState($Sessions, $Addresses, [hashtable]$Hostnames) {
@@ -108,7 +138,7 @@ function Get-ArcBoxDeliveryLinuxState($Sessions, $Addresses, [hashtable]$Hostnam
     if (@($observed | Sort-Object -Unique).Count -ne 3) { return New-ArcBoxDeliveryObservation failed linux-lease-duplicate }
     foreach ($name in $names) {
         if (!$Sessions[$name]) { return New-ArcBoxDeliveryObservation not_verified "ssh-unverified-$($name.ToLowerInvariant())" }
-        $observedName = Invoke-ArcBoxDeliveryGuestReadback {
+        $observedName = Invoke-ArcBoxDeliveryGuestReadback -Task 'Read Linux hostname' -Target $name -Start {
             Invoke-Command -Session $Sessions[$name] -AsJob -ErrorAction Stop -ScriptBlock { [Net.Dns]::GetHostName() }
         }
         if (!$observedName) { return New-ArcBoxDeliveryObservation not_verified "ssh-unverified-$($name.ToLowerInvariant())" }
@@ -123,7 +153,7 @@ function Test-ArcBoxDeliveryProxy($Session, [string]$Address) {
         $ip.AddressFamily -ne 'InterNetwork' -or $ip.ToString() -cne $Address) {
         return New-ArcBoxDeliveryObservation not_verified proxy-binding-missing
     }
-    $state = Invoke-ArcBoxDeliveryGuestReadback {
+    $state = Invoke-ArcBoxDeliveryGuestReadback -Task 'Check proxy service' -Target 'ArcBox-Proxy' -Start {
         Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ScriptBlock {
             $PSNativeCommandUseErrorActionPreference = $false
             $x = @(systemctl show squid.service --property=LoadState,ActiveState --value 2>$null)
@@ -172,7 +202,7 @@ function Invoke-ArcBoxDeliveryProxyRepair([string]$Work, [scriptblock]$Probe, [s
 }
 
 function Start-ArcBoxDeliverySquid($Session) {
-    Invoke-ArcBoxDeliveryGuestReadback {
+    Invoke-ArcBoxDeliveryGuestReadback -Task 'Start proxy service' -Target 'ArcBox-Proxy' -Start {
         Invoke-Command -Session $Session -AsJob -ErrorAction Stop -ScriptBlock {
             $PSNativeCommandUseErrorActionPreference = $false
             $values = @(systemctl show squid.service --property=LoadState,ActiveState,UnitFileState --value 2>$null)
@@ -184,11 +214,11 @@ function Start-ArcBoxDeliverySquid($Session) {
             $null = sudo -n timeout -k 2 10 systemctl start squid.service 2>&1
             if ($LASTEXITCODE -eq 0) { return 'started' }
         }
-    } 25
+    } -Timeout 25
 }
 
 function Get-ArcBoxDeliverySql($Credential, [string]$Edition) {
-    Invoke-ArcBoxDeliveryGuestReadback {
+    Invoke-ArcBoxDeliveryGuestReadback -Task 'Check SQL sample' -Target 'ArcBox-SQL' -Start {
         Invoke-Command -VMName 'ArcBox-SQL' -Credential $Credential -AsJob -ErrorAction Stop -ArgumentList $Edition -ScriptBlock {
             param($ExpectedEdition)
             $hasSsms = $false
@@ -235,7 +265,7 @@ function Get-ArcBoxDeliveryOnboardingState($Sessions, $Credential, [hashtable]$U
             if (!$unknownCode) { $unknownCode = 'onboarding-session-unavailable' }
             continue
         }
-        $result = Invoke-ArcBoxDeliveryGuestReadback {
+        $result = Invoke-ArcBoxDeliveryGuestReadback -Task 'Read Arc registration' -Target $name -Start {
             Invoke-Command @startArgs -AsJob -ErrorAction Stop -ScriptBlock {
                 param([string]$ReadAgent)
                 $windows = $env:OS -ceq 'Windows_NT'
@@ -292,5 +322,5 @@ function Complete-ArcBoxLabDelivery([string]$Work, $Binding, [hashtable]$Facts, 
         finally { $token = $null }
     }
     Write-ArcBoxJournal post-reboot INFO "Factory lab delivery report written: $($report.verdict). Blob transport: $transport." `
-        -Operation 'Lab delivery report' -Detail @{sha256=$hash; verdict=$report.verdict; transport=$transport; httpStatus=$status} -DetailedOnly
+        -Operation 'Lab delivery report' -Detail @{sha256=$hash; verdict=$report.verdict; transport=$transport; httpStatus=$status} -DetailedOnly -DeliveryReport $report
 }

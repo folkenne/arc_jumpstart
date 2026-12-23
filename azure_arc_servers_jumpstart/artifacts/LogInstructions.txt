@@ -1,8 +1,13 @@
-Provisioning logs are stored locally under C:\ArcBox\Logs.
+ArcBox ITPro | Lab setup
 
-ArcServersLogonScript.log contains the sanitized operator timeline. Follow each
-Admin reference for the detailed record. Started is not a successful result.
+Open C:\ArcBox\Logs\WorkshopDeployment.log. Go to the end for the latest
+status. Setup resumes automatically after a planned restart. If setup stops
+or a check is missing, give your instructor the support reference and the
+number next to the warning or error. Do not restart the deployment.
 
-Keep the raw logs and any generated ZIP bundle private. For support review,
-redact credentials, tokens, signed URLs, and environment identifiers from
-the relevant excerpts. Share them only through an approved private channel.
+Instructors: open scripts\WorkshopDeployment.admin.log to follow operations
+across scripts. Match the sequence number to the per-script admin log and
+the corresponding events\*.admin.jsonl entry. A request is not a result.
+
+Keep local logs private. Share only a reviewed, sanitized support package
+through the approved support channel. Never send raw transcripts or secrets.

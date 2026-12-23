@@ -10,12 +10,43 @@ function Initialize-ArcBoxWinGet {
     if (!(Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
         Install-PSResource -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -TrustRepository -AuthenticodeCheck -Quiet -ErrorAction Stop
     }
-    Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+    $module = Import-Module Microsoft.WinGet.Client -PassThru -ErrorAction Stop
+    $version = [string]$module.Version
+    Write-ArcBoxJournal packages INFO "WinGet client module version $version." -Owner 'ArcBoxPostReboot.ps1' -DetailedOnly -Detail @{
+        action='module-loaded'; moduleVersion=$version
+    }
+}
+
+function Invoke-ArcBoxWinGetById {
+    param([string]$CommandName, [hashtable]$Options)
+    $command = Get-Command -Name $CommandName -Module Microsoft.WinGet.Client -ErrorAction Stop
+    $agreements = @('AcceptSourceAgreements')
+    if ($CommandName -in 'Install-WinGetPackage','Update-WinGetPackage') {
+        $agreements += 'AcceptPackageAgreements'
+    }
+    # Agreements must not select a different set or fall into WinGet's remaining-argument query.
+    $sets = @($command.ParameterSets | Where-Object {
+        $parameters = $_.Parameters
+        $names = $parameters.Name
+        !@($Options.Keys | Where-Object { $_ -notin $names }).Count -and
+            !@($parameters | Where-Object {
+                $_.IsMandatory -and !$Options.ContainsKey($_.Name) -and $_.Name -notin $agreements
+            }).Count
+    })
+    $set = if ($sets.Count -eq 1) { $sets[0] } else { $sets | Where-Object IsDefault }
+    if ($set) {
+        $names = $set.Parameters.Name
+        foreach ($name in $agreements) {
+            if ($name -in $names) { $Options[$name] = $true }
+        }
+    }
+    & $command @Options
 }
 
 function Get-ArcBoxWinGetPackage {
     param([string]$Id)
-    $found = @(Get-WinGetPackage -Id $Id -MatchOption EqualsCaseInsensitive -Source winget -AcceptSourceAgreements -ErrorAction Stop)
+    $options = @{Id=$Id; Source='winget'; MatchOption='EqualsCaseInsensitive'; ErrorAction='Stop'}
+    $found = @(Invoke-ArcBoxWinGetById 'Get-WinGetPackage' $options)
     if ($found.Count -gt 1 -or ($found.Count -eq 1 -and $found[0].Id -ine $Id)) {
         throw "Ambiguous installed package for $Id."
     }
@@ -55,11 +86,11 @@ function Install-ArcBoxMachinePackage {
             } else {
                 $options = @{
                     Id=$Id; Source='winget'; MatchOption='EqualsCaseInsensitive'; Mode='Silent'
-                    Scope='SystemOrUnknown'; AcceptSourceAgreements=$true; AcceptPackageAgreements=$true; ErrorAction='Stop'
+                    Scope='SystemOrUnknown'; ErrorAction='Stop'
                 }
                 if ($Id -eq 'Microsoft.VisualStudioCode') { $options.Scope = 'System' }
-                if ($before) { $result = Update-WinGetPackage @options }
-                else { $result = Install-WinGetPackage @options }
+                $commandName = if ($before) { 'Update-WinGetPackage' } else { 'Install-WinGetPackage' }
+                $result = Invoke-ArcBoxWinGetById $commandName $options
                 if ($result.RebootRequired -or $result.InstallerErrorCode -in 1641,3010) {
                     Stop-ArcBoxHostStep machine-reboot-required "WinGet reported a restart for $Id."
                 }
