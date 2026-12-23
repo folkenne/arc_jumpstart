@@ -544,16 +544,25 @@ try {
 }
 '@
 Invoke-ArcBoxOperation tasks 'Register student presentation task' 'ArcBox-Presentation' -Optional -Command {
-    $desktopPayload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($desktopCommand))
-    $desktop = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -EncodedCommand $desktopPayload" -ErrorAction Stop
+    # Use a GUI host so the console is hidden at creation, before pwsh can parse its options.
+    $launcher = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Windows Script Host unavailable.' }
+    $folder = Join-Path $Env:ArcBoxDir 'Presentation'
+    $null = New-Item -Path $folder -ItemType Directory -ErrorAction Stop
+    Protect-ArcBoxDirectory -Path $folder -LabRead
+    $scriptPath = Join-Path $folder 'Apply-Desktop.ps1'
+    $launchPath = Join-Path $folder 'Apply-Desktop.js'
+    [IO.File]::WriteAllText($scriptPath, $desktopCommand)
+    $commandLine = '"{0}" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "{1}"' -f $pwsh,$scriptPath
+    $launch = 'WScript.Quit(WScript.CreateObject("WScript.Shell").Run(' + (ConvertTo-Json -InputObject $commandLine -Compress) + ', 0, true));'
+    [IO.File]::WriteAllText($launchPath, $launch, [Text.Encoding]::Unicode)
+    $desktop = New-ScheduledTaskAction -Execute $launcher -Argument ('//B //NoLogo //E:JScript "{0}"' -f $launchPath) -ErrorAction Stop
     $signIn = New-ScheduledTaskTrigger -AtLogOn -User $labUser
-    # A finite second trigger refreshes the overlay after the worker records its observations.
-    $refresh = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-        -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 5)
+    # Queue the single completion refresh if sign-in is still applying the initial wallpaper.
     Register-ScheduledTask -TaskName 'ArcBox-Presentation' -TaskPath '\' `
         -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive -RunLevel Limited) `
-        -Trigger @($signIn,$refresh) -Action $desktop `
-        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)) `
+        -Trigger $signIn -Action $desktop `
+        -Settings (New-ScheduledTaskSettingsSet -MultipleInstances Queue -ExecutionTimeLimit (New-TimeSpan -Minutes 1)) `
         -ErrorAction Stop | Out-Null
 }
 try {
@@ -567,20 +576,14 @@ try {
     $studentSid = [Security.Principal.NTAccount]::new($labUser).Translate([Security.Principal.SecurityIdentifier]).Value
     $instance = @{labInstanceId=[guid]::NewGuid().ToString('N'); release=($templateBaseUrl.Split('/')[5]); studentSid=$studentSid}
     [IO.File]::WriteAllText((Join-Path $student07 'instance.json'), ($instance | ConvertTo-Json -Compress))
-    $trigger07 = New-ScheduledTaskTrigger -AtLogOn -User $labUser
-    $trigger07.Delay = 'PT1M'
-    # A late logon must still revisit the 90-second presentation wait after the fixed timer expires.
-    $trigger07.Repetition = New-CimInstance -Namespace 'root\Microsoft\Windows\TaskScheduler' `
-        -ClassName MSFT_TaskRepetitionPattern -ClientOnly `
-        -Property @{Interval='PT1M'; Duration='PT4M'; StopAtDurationEnd=$false} -ErrorAction Stop
-    $rendezvous07 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-        -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 5)
+    # Factory acceptance only. Interactive probes can open PuTTY and Terminal.
+    # No trigger: the operator explicitly starts this task in a dedicated validation session.
     $action07 = New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -NonInteractive -File "{0}"' -f $probePath)
-    Register-ScheduledTask -TaskName 'ArcBox-Student07' -TaskPath '\' -Action $action07 -Trigger @($trigger07,$rendezvous07) `
+    Register-ScheduledTask -TaskName 'ArcBox-Student07' -TaskPath '\' -Action $action07 `
         -Principal (New-ScheduledTaskPrincipal -UserId $labUser -LogonType Interactive -RunLevel Limited) `
         -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 150)) `
         -ErrorAction Stop | Out-Null
-    Write-ArcBoxJournal tasks INFO 'Student 07 observation task registered; no learner check has run.'
+    Write-ArcBoxJournal tasks INFO 'Student 07 observation task registered on demand only. No learner check has run.'
 } catch {
     Write-ArcBoxJournal tasks WARNING 'Student 07 collector is not available; student acceptance remains unverified.' -Milestone
 }

@@ -382,3 +382,13 @@ if (Test-Path -LiteralPath (Join-Path $student07 'instance.json') -PathType Leaf
         [IO.File]::Delete($pending07)
     }
 }
+
+# Reapply the final overlay once for an early sign-in. The interactive principal confines
+# delivery to the lab user. With no desktop yet, the next logon handles presentation.
+try {
+    if (Get-Process -Name explorer -ErrorAction SilentlyContinue) {
+        Start-ScheduledTask -TaskPath '\' -TaskName 'ArcBox-Presentation' -ErrorAction Stop
+    }
+} catch {
+    Write-Warning 'Desktop refresh unavailable. Presentation will be attempted at the next sign-in.'
+}

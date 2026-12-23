@@ -5,8 +5,84 @@ $script:ArcBoxRequiredPackages = @(
 )
 $script:ArcBoxOptionalPackages = @('Microsoft.Sysinternals.BGInfo', 'PuTTY.PuTTY', 'Microsoft.WindowsTerminal')
 
+function Get-ArcBoxSystemWinGetSettingsPath {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if ($identity.User.Value -cne 'S-1-5-18') {
+            Stop-ArcBoxHostStep winget-setup 'WinGet archive settings must be prepared as SYSTEM.'
+        }
+    } finally { $identity.Dispose() }
+    $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if ($localAppData -notmatch '\A[A-Za-z]:\\') {
+        Stop-ArcBoxHostStep winget-setup 'SYSTEM LocalAppData is not a local absolute path.'
+    }
+    Join-Path $localAppData 'Microsoft\WinGet\Settings\defaultState\settings.json'
+}
+
+function Set-ArcBoxWinGetTarExtraction {
+    $path = Get-ArcBoxSystemWinGetSettingsPath
+    $directory = [IO.Path]::GetDirectoryName($path)
+    $pending = $null
+    $step = 'check settings path'
+    try {
+        for ($parent = [IO.DirectoryInfo]::new($directory); $parent; $parent = $parent.Parent) {
+            try { $attributes = [IO.File]::GetAttributes($parent.FullName) }
+            catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { continue }
+            if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                !($attributes -band [IO.FileAttributes]::Directory)) {
+                throw [IO.IOException]::new('WinGet settings directory is redirected or is not a directory.')
+            }
+        }
+        $exists = $true
+        try { $attributes = [IO.File]::GetAttributes($path) }
+        catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { $exists = $false }
+        if ($exists -and ($attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+            throw [IO.IOException]::new('WinGet settings must be an ordinary file.')
+        }
+
+        $step = 'read and validate existing settings'
+        $encoding = [Text.UTF8Encoding]::new($false, $true)
+        $settings = if ($exists) {
+            [IO.File]::ReadAllText($path, $encoding) |
+                ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate -ErrorAction Stop
+        } else { [ordered]@{} }
+        if ($settings -isnot [System.Collections.IDictionary]) {
+            throw [IO.InvalidDataException]::new('WinGet settings must be a JSON object.')
+        }
+        if (!$settings.Contains('installBehavior')) { $settings['installBehavior'] = [ordered]@{} }
+        $behavior = $settings['installBehavior']
+        if ($behavior -isnot [System.Collections.IDictionary]) {
+            throw [IO.InvalidDataException]::new('WinGet installBehavior must be a JSON object.')
+        }
+        $method = $behavior['archiveExtractionMethod']
+        if ($method -is [string] -and $method -ceq 'tar') { return }
+        $behavior['archiveExtractionMethod'] = 'tar'
+
+        $step = 'replace settings'
+        $bytes = $encoding.GetBytes(($settings | ConvertTo-Json -Depth 100 -WarningAction Stop) + [Environment]::NewLine)
+        $null = [IO.Directory]::CreateDirectory($directory)
+        $temporary = Join-Path $directory "settings-$([guid]::NewGuid().ToString('N')).tmp"
+        $stream = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+        $pending = $temporary
+        try { $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
+        if ($exists) { [IO.File]::Replace($pending, $path, [NullString]::Value) }
+        else { [IO.File]::Move($pending, $path) }
+        $pending = $null
+    } catch {
+        Stop-ArcBoxHostStep winget-setup "Could not $step for SYSTEM WinGet archive extraction ($($_.Exception.GetType().Name))."
+    } finally {
+        if ($pending) {
+            try { [IO.File]::Delete($pending) }
+            catch { Write-Warning 'The WinGet settings staging file could not be removed.' }
+        }
+    }
+}
+
 function Initialize-ArcBoxWinGet {
     # Under LocalSystem use the supported client module, not the current user's winget.exe alias.
+    # Its in-process settings are cached, so merge them before module initialization.
+    Set-ArcBoxWinGetTarExtraction
     if (!(Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
         Install-PSResource -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -TrustRepository -AuthenticodeCheck -Quiet -ErrorAction Stop
     }
@@ -54,7 +130,7 @@ function Get-ArcBoxWinGetPackage {
 }
 
 function Write-ArcBoxToolInventory {
-    param([string]$Id,[string]$OperationId,[string]$Presence,[string]$Status,$Package)
+    param([string]$Id,[string]$OperationId,[string]$Presence,[string]$Status,$Package,[hashtable]$Diagnostics)
     $version = $null
     if ($Presence -eq 'installed') {
         try {
@@ -64,10 +140,38 @@ function Write-ArcBoxToolInventory {
     }
     $headline = "$Id / $Status / $Presence"
     if ($version) { $headline += " / $version" }
-    Write-ArcBoxJournal packages INFO $headline -Owner 'ArcBoxPostReboot.ps1' -DetailedOnly -Detail @{
+    $detail = @{
         action='inventory'; package=$Id; operationId=$OperationId; presence=$Presence
         installedVersion=$version; installationStatus=$Status
     }
+    if ($Diagnostics) {
+        foreach ($key in $Diagnostics.Keys) { $detail[$key] = $Diagnostics[$key] }
+        foreach ($key in 'failurePhase','winGetStatus','installerErrorCode','extendedHResult','rebootRequired','archiveExtractionRequested') {
+            if ($Diagnostics.ContainsKey($key)) { $headline += " / $key=$($Diagnostics[$key])" }
+        }
+    }
+    Write-ArcBoxJournal packages INFO $headline -Owner 'ArcBoxPostReboot.ps1' -DetailedOnly -Detail $detail
+}
+
+function Get-ArcBoxWinGetFailureDetail {
+    param([string]$Phase,$Result)
+    # Whitelist result metadata. Do not copy exception text, URLs or package output.
+    $detail = @{failurePhase=$Phase; archiveExtractionRequested='tar'}
+    if ($null -eq $Result) { return $detail }
+    $status = [string]$Result.Status
+    if ($status -cin 'Ok','BlockedByPolicy','CatalogError','InternalError','InvalidOptions','DownloadError',
+        'InstallError','ManifestError','NoApplicableInstallers','NoApplicableUpgrade','PackageAgreementsNotAccepted') {
+        $detail.winGetStatus = $status
+    } else { $detail.winGetStatus = 'Unknown' }
+    $code = $Result.InstallerErrorCode
+    if ($code -is [int] -or $code -is [uint32]) { $detail.installerErrorCode = $code }
+    if ($Result.RebootRequired -is [bool]) { $detail.rebootRequired = $Result.RebootRequired }
+    $extended = $Result.ExtendedErrorCode
+    if ($extended -is [Exception]) { $extended = $extended.HResult }
+    if ($extended -is [int] -or $extended -is [uint32]) {
+        $detail.extendedHResult = '0x{0:X8}' -f $extended
+    }
+    return $detail
 }
 
 function Install-ArcBoxMachinePackage {
@@ -77,6 +181,8 @@ function Install-ArcBoxMachinePackage {
         $status = 'failed'
         $presence = 'unknown'
         $current = $null
+        $phase = 'inventory-before'
+        $result = $null
         try {
             $before = Get-ArcBoxWinGetPackage $Id
             if ($before -and !$before.IsUpdateAvailable) {
@@ -90,6 +196,7 @@ function Install-ArcBoxMachinePackage {
                 }
                 if ($Id -eq 'Microsoft.VisualStudioCode') { $options.Scope = 'System' }
                 $commandName = if ($before) { 'Update-WinGetPackage' } else { 'Install-WinGetPackage' }
+                $phase = if ($before) { 'update' } else { 'install' }
                 $result = Invoke-ArcBoxWinGetById $commandName $options
                 if ($result.RebootRequired -or $result.InstallerErrorCode -in 1641,3010) {
                     Stop-ArcBoxHostStep machine-reboot-required "WinGet reported a restart for $Id."
@@ -97,6 +204,7 @@ function Install-ArcBoxMachinePackage {
                 if (!$result -or $result.Status -ne 'Ok') {
                     Stop-ArcBoxHostStep winget-setup "WinGet failed for $Id ($($result.Status), $($result.InstallerErrorCode))."
                 }
+                $phase = 'inventory-after'
                 $current = Get-ArcBoxWinGetPackage $Id
                 if (!$current) {
                     $presence = 'absent'
@@ -115,7 +223,12 @@ function Install-ArcBoxMachinePackage {
                         $presence = if ($current) { 'installed' } else { 'absent' }
                     } catch { $presence = 'unknown' }
                 }
-                Write-ArcBoxToolInventory $Id $operationId $presence $status $current
+                $diagnostics = $null
+                if ($status -eq 'failed') {
+                    try { $diagnostics = Get-ArcBoxWinGetFailureDetail $phase $result }
+                    catch { $diagnostics = @{failurePhase=$phase} }
+                }
+                Write-ArcBoxToolInventory $Id $operationId $presence $status $current $diagnostics
             } catch { Write-Warning "Software inventory unavailable for $Id." }
         }
         if ($Id -eq 'PuTTY.PuTTY') {
