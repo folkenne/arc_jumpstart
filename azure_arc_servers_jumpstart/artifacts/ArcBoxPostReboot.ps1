@@ -125,6 +125,7 @@ try {
     }
     $entryPhase = 'start-journal'
     Start-ArcBoxJournal -ScriptName 'ArcBoxPostReboot.ps1' -Boot $boot -Release $release
+    Write-ArcBoxBootObservation -Boot $boot -Stage post-reboot
     $entryPhase = 'initialize-live-writer'
     Initialize-ArcBoxDevLive -Work $work
     $entryPhase = 'write-entry-journal'

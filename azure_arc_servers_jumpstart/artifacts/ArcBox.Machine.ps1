@@ -174,6 +174,110 @@ function Get-ArcBoxWinGetFailureDetail {
     return $detail
 }
 
+function Read-ArcBoxAzCopyArchiveTrace {
+    param([IO.TextReader]$Reader,[string]$Tar,[datetimeoffset]$From,[datetimeoffset]$To,[Diagnostics.Stopwatch]$Clock)
+    $starts = $lines = 0
+    $pending = $native = $null
+    $formats = [string[]]@('yyyy-MM-dd HH:mm:ss','yyyy-MM-dd HH:mm:ss.FFFFFFF')
+    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    while (($line = $Reader.ReadLine()) -ne $null) {
+        if (++$lines -gt 24000 -or $line.Length -gt 32768 -or $Clock.ElapsedMilliseconds -gt 2000) {
+            throw [IO.IOException]::new('WinGet observation bound reached.')
+        }
+        # FileLogger's sys_time is UTC; its filename clock is local and is not used for correlation.
+        if ($line -cnotmatch '\A(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,7})?) <I> \[(CLI|CORE)\s*\]\s+(.+)\z') { continue }
+        $stamp, $channel, $text = $Matches[1], $Matches[2], $Matches[3]
+        $time = [datetime]::MinValue
+        if (![datetime]::TryParseExact($stamp,$formats,[Globalization.CultureInfo]::InvariantCulture,$styles,[ref]$time)) { continue }
+        $at = [datetimeoffset]$time
+        if ($at -lt $From -or $at -gt $To) { continue }
+        if ($channel -ceq 'CORE' -and $text -ceq '--- log file has wrapped ---') {
+            throw [IO.IOException]::new('WinGet log rotated during the invocation.')
+        }
+        if ($channel -cne 'CLI') { continue }
+        if ($text.StartsWith('Starting: ',[StringComparison]::Ordinal)) {
+            $pending = $null
+            if ($text -cnotmatch '\AStarting: ''(?<exe>[^'']+)'' with arguments ''-xf "(?<archive>[^"]+)" -C "(?<dest>[^"]+)"''\z') { continue }
+            $exe,$archive,$dest = $Matches.exe,$Matches.archive,$Matches.dest
+            if ($exe -ine $Tar -or $archive -notmatch '\A[A-Za-z]:[\\/]') { continue }
+            $version = $null
+            if ($archive -match '[\\/]Microsoft\.Azure\.AZCopy\.10\.(?<version>[0-9][A-Za-z0-9._+~-]{0,79})[\\/]') { $version = $Matches.version }
+            if (!$version -or $dest -ine (Join-Path ([IO.Path]::GetDirectoryName($archive)) 'extracted')) { continue }
+            $starts++
+            $pending = $at
+            $native = @{extractor='tar.exe'; version=$version; result='launch-observed'; startedUtc=$at.UtcDateTime.ToString('o')}
+        } elseif ($pending -and $at -ge $pending) {
+            if ($text -ceq 'Successfully extracted archive') {
+                $native.result = 'extracted'
+            } elseif ($text -cmatch '\AFailed to extract archive with exit code ([0-9]{1,10})\z') {
+                $native.result = 'failed'
+                $native.exitCode = [long]$Matches[1]
+            } elseif ($text -cmatch '\A(?:Terminating context:|Failed to extract archive)') {
+                $pending = $null
+                continue
+            } else { continue }
+            $native.endedUtc = $at.UtcDateTime.ToString('o')
+            $pending = $null
+        }
+    }
+    @{starts=$starts; native=$native}
+}
+
+function Get-ArcBoxAzCopyLogRoots {
+    $roots = @([IO.Path]::GetTempPath(), (Join-Path $env:SystemRoot 'SystemTemp'), (Join-Path $env:SystemRoot 'Temp')) |
+        ForEach-Object { Join-Path $_ 'WinGet\defaultState' }
+    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if ($local) { $roots += Join-Path $local 'Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir' }
+    $roots | Sort-Object -Unique
+}
+
+function Get-ArcBoxAzCopyArchiveObservation {
+    param([datetimeoffset]$From,[datetimeoffset]$To)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    $trusted = @('S-1-5-18','S-1-5-32-544')
+    $write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, Delete, ChangePermissions, TakeOwnership'
+    $sid = [Security.Principal.SecurityIdentifier]
+    $starts = $read = 0
+    $native = $null
+    foreach ($root in (Get-ArcBoxAzCopyLogRoots)) {
+        if ($root -notmatch '\A[A-Za-z]:\\' -or $clock.ElapsedMilliseconds -gt 2000) { return @{state='source-limited'; filesRead=$read} }
+        try { $directory = Get-Item -LiteralPath $root -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { continue }
+        if ($directory -isnot [IO.DirectoryInfo]) { return @{state='source-limited'; filesRead=$read} }
+        for ($parent = $directory; $parent; $parent = $parent.Parent) {
+            if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { return @{state='source-limited'; filesRead=$read} }
+        }
+        $files = @(Get-ChildItem -LiteralPath $root -File -Filter 'WinGet*.log' -ErrorAction Stop | Where-Object {
+            ($_.LastWriteTimeUtc -ge $From.UtcDateTime -or $_.CreationTimeUtc -ge $From.UtcDateTime) -and
+                $_.Name -match '\AWinGet(?:COM)?-[0-9][0-9.-]{7,46}\.log\z'
+        } | Select-Object -First 9)
+        if ($read + $files.Count -gt 8) { return @{state='source-limited'; filesRead=$read} }
+        foreach ($file in $files) {
+            if ($clock.ElapsedMilliseconds -gt 2000 -or $file.Length -gt 3MB -or
+                $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { return @{state='source-limited'; filesRead=$read} }
+            $acl = Get-Acl -LiteralPath $file.FullName -ErrorAction Stop
+            if ($acl.GetOwner($sid).Value -notin $trusted -or @($acl.GetAccessRules($true,$true,$sid) | Where-Object {
+                $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $write) -and $_.IdentityReference.Value -notin $trusted
+            }).Count) { return @{state='source-limited'; filesRead=$read} }
+            $reader = [IO.StreamReader]::new($file.Open('Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)),[Text.UTF8Encoding]::new($false,$true))
+            try { $observed = Read-ArcBoxAzCopyArchiveTrace $reader $tar $From $To $clock }
+            finally { $reader.Dispose() }
+            $read++
+            $starts += $observed.starts
+            if ($observed.native) {
+                $native = $observed.native
+                $native.family = if ($file.Name -match '\AWinGetCOM-') { 'WinGetCOM' } else { 'WinGet' }
+            }
+        }
+    }
+    if ($starts -gt 1) { return @{state='ambiguous'; filesRead=$read} }
+    if ($starts -ne 1 -or !$native) { return @{state='not-observed'; filesRead=$read} }
+    $native.state = 'observed'
+    $native.filesRead = $read
+    $native
+}
+
 function Install-ArcBoxMachinePackage {
     param([string]$Id)
     Invoke-ArcBoxOperation packages 'Prepare machine software' $Id -DetailedOnly -Optional:($Id -cin $script:ArcBoxOptionalPackages) -Command {
@@ -197,7 +301,33 @@ function Install-ArcBoxMachinePackage {
                 if ($Id -eq 'Microsoft.VisualStudioCode') { $options.Scope = 'System' }
                 $commandName = if ($before) { 'Update-WinGetPackage' } else { 'Install-WinGetPackage' }
                 $phase = if ($before) { 'update' } else { 'install' }
-                $result = Invoke-ArcBoxWinGetById $commandName $options
+                if ($Id -ceq 'Microsoft.Azure.AZCopy.10') {
+                    $invokedAt = [datetimeoffset]::UtcNow
+                    try { $result = Invoke-ArcBoxWinGetById $commandName $options }
+                    finally {
+                        # The native file can rotate; collect only the original command's window, before the next WinGet call.
+                        $returnedAt = [datetimeoffset]::UtcNow
+                        $native = @{state='source-limited'}
+                        try { $native = Get-ArcBoxAzCopyArchiveObservation $invokedAt $returnedAt }
+                        catch { Write-Warning 'AzCopy native observation was limited.' -WarningAction Continue }
+                        $detail = @{
+                            action='azcopy-archive-evidence'; package=$Id; operationId=$operationId; invocation=$commandName
+                            invokedUtc=$invokedAt.UtcDateTime.ToString('o'); returnedUtc=$returnedAt.UtcDateTime.ToString('o'); native=$native
+                        }
+                        try {
+                            $metadata = Get-ArcBoxWinGetFailureDetail $phase $result
+                            foreach ($key in 'winGetStatus','installerErrorCode','extendedHResult','rebootRequired') {
+                                if ($metadata.ContainsKey($key)) { $detail[$key] = $metadata[$key] }
+                            }
+                        } catch { Write-Warning 'AzCopy result metadata was unavailable.' -WarningAction Continue }
+                        try {
+                            Write-ArcBoxJournal packages INFO 'Original AzCopy archive observation.' `
+                                -Owner 'ArcBoxPostReboot.ps1' -DetailedOnly -Detail $detail
+                        } catch { Write-Warning 'AzCopy native observation could not be journaled.' -WarningAction Continue }
+                    }
+                } else {
+                    $result = Invoke-ArcBoxWinGetById $commandName $options
+                }
                 if ($result.RebootRequired -or $result.InstallerErrorCode -in 1641,3010) {
                     Stop-ArcBoxHostStep machine-reboot-required "WinGet reported a restart for $Id."
                 }

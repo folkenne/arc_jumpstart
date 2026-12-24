@@ -130,6 +130,7 @@ $fallback = 'artifact-download'
 $profileLoadFailed = $false
 try {
 Start-ArcBoxJournal -ScriptName 'Bootstrap.ps1' -Boot $clientBoot -Release ($templateBaseUrl.Split('/')[5])
+Write-ArcBoxBootObservation -Boot $clientBoot -Stage bootstrap
 $stage = 'artifacts'
 $fallback = 'artifact-pin'
 $options = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($bootstrapOptionsBase64)))

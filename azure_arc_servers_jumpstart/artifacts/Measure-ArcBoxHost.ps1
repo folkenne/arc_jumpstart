@@ -139,6 +139,7 @@ $labNicPrevious = $labNic = $null
 $labNicRefreshAt = 0
 $labNetSeries = 0
 $labNicNotice = $guestMemoryNotice = $false
+$guestMemoryObserved = $false
 $guestNames = @('ArcBox-Win2K25','ArcBox-Win2K22','ArcBox-SQL','ArcBox-Ubuntu-01','ArcBox-Ubuntu-02','ArcBox-Proxy')
 $guestSampleAt = 0
 $physicalRamBytes = $null
@@ -179,7 +180,9 @@ try {
             $guestSampleAt = $clock.Elapsed.TotalSeconds + 15
             $row.guestMemoryAssignedBytes = $null
             try {
-                if ((Get-Service -Name vmms -ErrorAction Stop).Status -eq 'Running') {
+                # An absent service before Hyper-V installation is normal. Access failures still surface.
+                $vmms = Get-Service -Name vmms -ErrorAction Stop
+                if ($vmms -and $vmms.Status -eq 'Running') {
                     $memory = [ordered]@{}
                     foreach ($guest in (Get-VM -ErrorAction Stop | Where-Object Name -in $guestNames)) {
                         if ($guest.State -eq 'Running' -and $guest.MemoryAssigned -gt 0) {
@@ -187,9 +190,13 @@ try {
                         }
                     }
                     $row.guestMemoryAssignedBytes = $memory
+                    if ($memory.Count -gt 0 -and !$guestMemoryObserved) {
+                        $guestMemoryObserved = $true
+                        Write-ArcBoxJournal performance INFO 'First assigned memory sample for running lab guests on this boot.' -Detail @{outcome='observed'; guestCount=$memory.Count} -DetailedOnly
+                    }
                 }
             } catch {
-                if (!$guestMemoryNotice) {
+                if (!$guestMemoryNotice -and $_.FullyQualifiedErrorId -notlike 'NoServiceFoundForGivenName*') {
                     Write-ArcBoxJournal performance WARNING 'Hyper-V guest memory inventory was unavailable; no assigned values were recorded.'
                     $guestMemoryNotice = $true
                 }

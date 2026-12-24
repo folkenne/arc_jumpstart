@@ -180,13 +180,13 @@ $images = [ordered]@{
     $ubuntu01Disk = 'VBD-ArcBox-Ubuntu-01.vhdx'
     $ubuntu02Disk = 'VBD-ArcBox-Ubuntu-02.vhdx'
 }
-$linuxImageSha256 = @{
+$imageSha256 = @{
     'VBD-ArcBox-Ubuntu-01.vhdx' = 'aeab00bd3879a63e82229f7601a9edc2216b3a7cefee032d547106927fe1a2d1'
     'VBD-ArcBox-Ubuntu-02.vhdx' = '15ed06dc85e58068ea14a460652bf9bd88cfbead0fed9815d2c5217d02cf475f'
 }
 $diskGroup = Start-ArcBoxOperation servers 'Prepare guest disk images' 'ArcBox-Client' -DetailedOnly
 try {
-    Receive-ArcBoxVhdBatch -Images $images -SourceFolder $vhdSourceFolder -AzCopy $azcopy -ImageHashes $linuxImageSha256
+    Receive-ArcBoxVhdBatch -Images $images -SourceFolder $vhdSourceFolder -AzCopy $azcopy -ImageHashes $imageSha256
     Invoke-ArcBoxOperation servers 'Copy the Proxy disk' $ProxyvmName -ParentOperationId $diskGroup.operationId -DetailedOnly -Command {
         Copy-ArcBoxProxyDisk -Root $Env:ArcBoxVMDir
     }
@@ -638,17 +638,8 @@ function Request-ArcBoxGuestArcFeatures {
         az connectedmachine extension create --name ChangeTracking-Windows --publisher Microsoft.Azure.ChangeTrackingAndInventory --type-handler-version 2.42 --type ChangeTracking-Windows --machine-name $Name --resource-group $resourceGroup --location $azureLocation --enable-auto-upgrade --tags createdBy=copilot --no-wait
         Write-ArcBoxJournal arc-features INFO 'Change Tracking on Win2K25: handler 2.42 requested. Installation and actual version were not yet verified.' -DetailedOnly -Durable
         az connectedmachine assess-patches --resource-group $resourceGroup --name $Name --no-wait
-        $dependencyAgentSetting = '{\"enableAMA\":\"true\"}'
-        try {
-            $null = az connectedmachine extension create --name DependencyAgent --publisher Microsoft.Azure.Monitoring.DependencyAgent --type-handler-version 9.10 --type DependencyAgentWindows --machine-name $Name --resource-group $resourceGroup --location $azureLocation --settings $dependencyAgentSetting --enable-auto-upgrade --tags createdBy=copilot --no-wait
-            if ($LASTEXITCODE -ne 0) { throw 'Dependency Agent extension request was not accepted.' }
-        } catch {
-            Write-ArcBoxJournal arc-features WARNING 'VM Insights Map: Dependency Agent request failed on Win2K25; other feature requests continue.' `
-                -Operation 'Request Dependency Agent' -Failure $_ -Detail @{target=$Name; map='request_failed'; nativeExit=$LASTEXITCODE} -DetailedOnly -Durable
-            return
-        }
-        Write-ArcBoxJournal arc-features INFO 'VM Insights Map: handler 9.10 requested on Win2K25; fresh map data not verified.' `
-            -Operation 'Request Dependency Agent' -Detail @{target=$Name; map='requested'} -DetailedOnly -Durable
+        # The workshop policy switch must not cause a separate, implicit Map installation.
+        Write-ArcBoxJournal arc-features INFO 'VM Insights performance requested. Dependency Agent is excluded from this profile.' -DetailedOnly -Durable
     } elseif ($Name -ceq $Ubuntu01vmName) {
         az monitor data-collection rule association create --name "vmInsighitsLinux" --rule-id $vmInsightsDCR --resource $ResourceId --only-show-errors
         az monitor data-collection rule association create --name "changeTrackingLinux" --rule-id $changeTrackingDCR --resource $ResourceId --only-show-errors

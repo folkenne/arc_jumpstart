@@ -2447,6 +2447,22 @@ function Write-ArcBoxWindowsInventory {
     param([ValidateSet('DHCP','Hyper-V','Containers','VirtualMachinePlatform','OpenSSH')][string[]]$Group,
         [switch]$AfterReboot, [string]$RestartHint)
     $moment = if ($AfterReboot) { 'post-reboot readback' } else { 'pre-reboot readback' }
+    $catalog = @{}
+    if ('DHCP' -in $Group -or 'Hyper-V' -in $Group) {
+        $inventoryClock = [Diagnostics.Stopwatch]::StartNew()
+        Write-ArcBoxJournal features INFO "Reading Windows Server features ($moment)." -DetailedOnly -Durable
+        try {
+            # One snapshot also covers the subfeatures. No probe per subfeature.
+            foreach ($entry in @(Get-WindowsFeature -ErrorAction Stop)) {
+                if ($entry.Name) { $catalog[$entry.Name] = $entry }
+            }
+        } catch {
+            Write-ArcBoxJournal features WARNING 'Windows Server feature inventory unavailable.' -Failure $_ -DetailedOnly
+        } finally {
+            $inventoryClock.Stop()
+            Write-ArcBoxJournal features INFO "Windows Server feature query ended ($moment)." -ElapsedMs $inventoryClock.ElapsedMilliseconds -Detail @{featureCount=$catalog.Count} -DetailedOnly -Durable
+        }
+    }
     foreach ($item in $Group) {
         try {
             switch ($item) {
@@ -2466,7 +2482,8 @@ function Write-ArcBoxWindowsInventory {
                         if ($seen.ContainsKey($name)) { continue }
                         $seen[$name] = $true
                         try {
-                            $feature = Get-WindowsFeature -Name $name -ErrorAction Stop
+                            $feature = $catalog[$name]
+                            if (!$feature) { Write-ArcBoxWindowsFeatureState $name '' $moment $RestartHint; continue }
                             Write-ArcBoxWindowsFeatureState $name ([string]$feature.InstallState) $moment $RestartHint
                             if ($feature.SubFeatures) { $names += @($feature.SubFeatures) }
                         } catch { Write-ArcBoxWindowsFeatureState $name '' $moment $RestartHint }
@@ -2590,6 +2607,25 @@ function Install-ArcBoxPowerShell {
     finally {
         if (Test-Path -LiteralPath $msi -PathType Leaf) { Remove-Item -LiteralPath $msi -Force -ErrorAction Continue }
     }
+}
+
+function Write-ArcBoxBootObservation {
+    param([string]$Boot, [string]$Stage)
+    # Keep the original boot identity used by restart receipts. Never adjust the machine clock.
+    try {
+        $at = [DateTimeOffset]::UtcNow
+        $ticks = [Environment]::TickCount
+        if ($ticks -lt 0) { return }
+        $estimated = $at.AddMilliseconds(-[double]$ticks)
+        $drift = [long][Math]::Round(($estimated - [DateTimeOffset]::Parse($Boot)).TotalSeconds)
+        $detail = @{reason='boot-clock'; uptimeMs=$ticks; estimatedBootUtc=$estimated.ToString('o'); bootDeltaSec=$drift}
+        if ([Math]::Abs($drift) -gt 120) {
+            $detail.reason = 'boot-clock-skew'
+            Write-ArcBoxJournal $Stage WARNING "Boot time differs from uptime by $drift s. Use the deployment dispatch time for elapsed duration." -Detail $detail -DetailedOnly -Durable
+        } else {
+            Write-ArcBoxJournal $Stage INFO 'Boot time compared with system uptime.' -Detail $detail -DetailedOnly
+        }
+    } catch { Write-Verbose 'Boot clock comparison unavailable.' }
 }
 
 function Get-ArcBoxBootTime {
@@ -3103,9 +3139,12 @@ function Receive-ArcBoxVhd {
             -not (Test-VHD -Path $candidate -ErrorAction Stop)) {
             throw 'The workshop VHDX did not pass Hyper-V validation.'
         }
+        $detail.validationCheck = 'sha256'
+        $digest = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Image digest unavailable.' }
+        $detail.observedSha256 = $digest
         if ($ExpectedSha256) {
-            $detail.validationCheck = 'sha256'
-            if ((Get-FileHash -LiteralPath $candidate -Algorithm SHA256 -ErrorAction Stop).Hash -ine $ExpectedSha256) {
+            if ($digest -ine $ExpectedSha256) {
                 throw 'The workshop VHDX does not match the reviewed SHA-256.'
             }
             $detail.sha256Verified = $true
@@ -3137,8 +3176,11 @@ function Receive-ArcBoxVhd {
             Remove-Item -LiteralPath $pending -Force -ErrorAction Continue
         }
     }
+    if (!$ExpectedSha256) {
+        Write-ArcBoxJournal vhd-images WARNING "${ImageName}: measured SHA-256 only. No approved reference for this new image." -Detail @{image=$ImageName; observedSha256=$digest; reason='missing-reference'} -DetailedOnly -Durable
+    }
     $detail.outcome = if ($reuse) { 'reused' } else { 'downloaded' }
-    $action = if ($reuse) { 'reused the verified local image' } else { 'downloaded, verified, and moved the image into place' }
+    $action = if ($reuse) { 'reused the verified local image' } else { 'downloaded, checked with Hyper-V, and moved the image into place' }
     $elapsed = $clock.ElapsedMilliseconds
     $checks = if ($ExpectedSha256) { 'Hyper-V validation and SHA-256 matched.' } else { 'Hyper-V validation passed; no SHA-256 is configured.' }
     Write-ArcBoxJournal vhd-images INFO "${ImageName}: $action in $elapsed ms. $checks" `
@@ -3154,7 +3196,7 @@ function Receive-ArcBoxVhdBatch {
         Receive-ArcBoxVhd -Path $image.Key -ImageName $image.Value -SourceUri ($SourceFolder + $image.Value) -AzCopy $AzCopy @verification
     }
     $seconds = $clock.Elapsed.TotalSeconds.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
-    Write-ArcBoxJournal vhd-images INFO "$($Images.Count) lab disk images verified and available locally ($seconds s). VM preparation can continue." `
+    Write-ArcBoxJournal vhd-images INFO "$($Images.Count) lab disk images ready locally after Hyper-V checks ($seconds s). VM preparation can continue." `
         -Milestone -Operation 'Download and verify lab disk images' -ElapsedMs $clock.ElapsedMilliseconds `
-        -Detail @{outcome='verified'; imageCount=$Images.Count}
+        -Detail @{outcome='verified'; imageCount=$Images.Count; referenceCount=@($Images.Values | Where-Object { $ImageHashes.ContainsKey($_) }).Count}
 }
